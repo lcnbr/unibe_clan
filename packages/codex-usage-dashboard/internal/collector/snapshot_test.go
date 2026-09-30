@@ -147,6 +147,65 @@ func TestSanitizeMainUsageUsesOnlyCanonicalTopLevelWeeklyWindow(t *testing.T) {
 	}
 }
 
+func TestSanitizeUsageCreditsUsesOnlyCanonicalTopLevelBalance(t *testing.T) {
+	topLevel := "62432.3557010000"
+	modelBalance := "999999"
+	response := codex.RateLimitsResponse{
+		RateLimits: codex.RateLimitSnapshot{
+			Credits: &codex.CreditsSnapshot{HasCredits: true, Balance: &topLevel},
+		},
+		RateLimitsByLimitID: map[string]codex.RateLimitSnapshot{
+			"codex": {Credits: &codex.CreditsSnapshot{HasCredits: true, Balance: &modelBalance}},
+			"spark": {Credits: &codex.CreditsSnapshot{Unlimited: true}},
+		},
+	}
+	got := sanitizeUsageCredits(response)
+	if got == nil || !got.HasCredits || got.Unlimited || got.Balance == nil || *got.Balance != topLevel {
+		t.Fatalf("canonical usage credits = %#v", got)
+	}
+	*got.Balance = "changed"
+	if *response.RateLimits.Credits.Balance != topLevel {
+		t.Fatal("sanitized balance aliases the App Server response")
+	}
+	response.RateLimits.Credits = nil
+	if got := sanitizeUsageCredits(response); got != nil {
+		t.Fatalf("model bucket used as credit fallback: %#v", got)
+	}
+}
+
+func TestSanitizeUsageCreditsPreservesZeroMissingAndUnlimited(t *testing.T) {
+	tests := []struct {
+		name  string
+		input codex.CreditsSnapshot
+	}{
+		{name: "explicit zero", input: codex.CreditsSnapshot{Balance: stringPointer("0")}},
+		{name: "missing balance", input: codex.CreditsSnapshot{HasCredits: true}},
+		{name: "no credits and unavailable amount", input: codex.CreditsSnapshot{}},
+		{name: "unlimited", input: codex.CreditsSnapshot{HasCredits: true, Unlimited: true}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := sanitizeUsageCredits(codex.RateLimitsResponse{
+				RateLimits: codex.RateLimitSnapshot{Credits: &test.input},
+			})
+			if got == nil || got.HasCredits != test.input.HasCredits || got.Unlimited != test.input.Unlimited {
+				t.Fatalf("credit flags changed: %#v", got)
+			}
+			if (got.Balance == nil) != (test.input.Balance == nil) ||
+				(got.Balance != nil && *got.Balance != *test.input.Balance) {
+				t.Fatalf("credit balance changed: %#v", got)
+			}
+		})
+	}
+	unsafe := " 12\n3\x00 "
+	got := sanitizeUsageCredits(codex.RateLimitsResponse{
+		RateLimits: codex.RateLimitSnapshot{Credits: &codex.CreditsSnapshot{HasCredits: true, Balance: &unsafe}},
+	})
+	if got.Balance != nil {
+		t.Fatalf("unsafe balance was not removed: %#v", got)
+	}
+}
+
 func TestSanitizeResetCreditsPreservesZeroAndRejectsInvalidCounts(t *testing.T) {
 	zero := int64(0)
 	positive := int64(3)

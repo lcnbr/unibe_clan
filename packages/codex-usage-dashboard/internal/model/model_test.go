@@ -156,6 +156,50 @@ func TestNormalizeClampsAndComputesRemaining(t *testing.T) {
 	}
 }
 
+func TestUsageCreditValidationAndJSONSemantics(t *testing.T) {
+	email := "person@example.com"
+	zero := "0"
+	valid := Snapshot{
+		SchemaVersion: SchemaVersion, Username: "codex", State: StateOK,
+		Account:      &Account{Type: "chatgpt", Email: &email, PlanType: "pro"},
+		UsageCredits: &Credits{Balance: &zero}, Limits: []RateLimit{}, ObservedAt: time.Now().UTC(),
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("explicit zero balance did not validate: %v", err)
+	}
+	payload, err := json.Marshal(valid)
+	if err != nil || !bytes.Contains(payload, []byte(`"usageCredits":{"hasCredits":false,"unlimited":false,"balance":"0"}`)) {
+		t.Fatalf("zero balance/flags not serialized: %s (error %v)", payload, err)
+	}
+	valid.UsageCredits = nil
+	payload, err = json.Marshal(valid)
+	if err != nil || bytes.Contains(payload, []byte("usageCredits")) {
+		t.Fatalf("unavailable credits were not omitted: %s (error %v)", payload, err)
+	}
+	for _, balance := range []string{strings.Repeat("x", 65), "1\nforged", "1\u202e"} {
+		invalid := valid
+		invalid.UsageCredits = &Credits{HasCredits: true, Balance: &balance}
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("unsafe balance %q unexpectedly validated", balance)
+		}
+	}
+	for _, state := range []State{StateSignedOut, StateAPIKey, StateUnavailable} {
+		invalid := Snapshot{
+			SchemaVersion: SchemaVersion, Username: "codex", State: state,
+			UsageCredits: &Credits{Unlimited: true}, Limits: []RateLimit{}, ObservedAt: time.Now().UTC(),
+		}
+		if state == StateAPIKey {
+			invalid.Account = &Account{Type: "apiKey"}
+		}
+		if state == StateUnavailable {
+			invalid.ErrorCategory = ErrorCodexUnavailable
+		}
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("usage credits unexpectedly accepted for state %s", state)
+		}
+	}
+}
+
 func TestResetCreditCountValidationAndJSONSemantics(t *testing.T) {
 	email := "person@example.com"
 	zero := int64(0)

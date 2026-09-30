@@ -94,6 +94,7 @@ type Snapshot struct {
 	State                  State           `json:"state"`
 	Account                *Account        `json:"account,omitempty"`
 	MainUsage              *Window         `json:"mainUsage,omitempty"`
+	UsageCredits           *Credits        `json:"usageCredits,omitempty"`
 	ResetCreditsAvailable  *int64          `json:"resetCreditsAvailable,omitempty"`
 	LifetimeTokens         *int64          `json:"lifetimeTokens,omitempty"`
 	LifetimeTokensRead     bool            `json:"lifetimeTokensRead,omitempty"`
@@ -175,6 +176,7 @@ type AccountStatus struct {
 	State                 State        `json:"state"`
 	Account               *Account     `json:"account,omitempty"`
 	MainUsage             *Window      `json:"mainUsage,omitempty"`
+	UsageCredits          *Credits     `json:"usageCredits,omitempty"`
 	ResetCreditsAvailable *int64       `json:"resetCreditsAvailable,omitempty"`
 	Limits                []RateLimit  `json:"limits"`
 	ObservedAt            time.Time    `json:"observedAt"`
@@ -297,15 +299,15 @@ func (s Snapshot) Validate() error {
 		if s.Account == nil || s.Account.Type != "apiKey" {
 			return errors.New("api-key state requires an apiKey account")
 		}
-		if s.MainUsage != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead || s.ErrorCategory != "" {
+		if s.MainUsage != nil || s.UsageCredits != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead || s.ErrorCategory != "" {
 			return errors.New("api-key state cannot include limits or an error category")
 		}
 	case StateSignedOut:
-		if s.Account != nil || s.MainUsage != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead || s.ErrorCategory != "" {
+		if s.Account != nil || s.MainUsage != nil || s.UsageCredits != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead || s.ErrorCategory != "" {
 			return errors.New("signed-out state cannot include account data, limits, or errors")
 		}
 	case StateUnavailable:
-		if s.Account != nil || s.MainUsage != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead {
+		if s.Account != nil || s.MainUsage != nil || s.UsageCredits != nil || s.ResetCreditsAvailable != nil || s.LifetimeTokens != nil || s.LifetimeTokensRead || len(s.Limits) != 0 || len(s.RecentThreads) != 0 || s.RecentThreadsRead || len(s.RuntimeThreads) != 0 || s.RuntimeThreadsRead {
 			return errors.New("unavailable state cannot submit account data or limits")
 		}
 		if s.ErrorCategory == "" {
@@ -350,6 +352,11 @@ func (s Snapshot) Validate() error {
 		}
 		if *s.MainUsage.ResetsAt-10_080*60 <= 0 {
 			return errors.New("main usage has an invalid weekly window start")
+		}
+	}
+	if s.UsageCredits != nil {
+		if err := s.UsageCredits.validate(); err != nil {
+			return fmt.Errorf("usage credits: %w", err)
 		}
 	}
 	seenLimitIDs := make(map[string]bool, len(s.Limits))
@@ -453,6 +460,13 @@ func SanitizeTaskName(value string) string {
 	return name
 }
 
+func (c Credits) validate() error {
+	if c.Balance != nil {
+		return validateText("credit balance", *c.Balance, 64, true)
+	}
+	return nil
+}
+
 func (l RateLimit) validate() error {
 	if err := validateText("id", l.ID, 128, false); err != nil {
 		return err
@@ -474,8 +488,8 @@ func (l RateLimit) validate() error {
 			return err
 		}
 	}
-	if l.Credits != nil && l.Credits.Balance != nil {
-		if err := validateText("credit balance", *l.Credits.Balance, 64, true); err != nil {
+	if l.Credits != nil {
+		if err := l.Credits.validate(); err != nil {
 			return err
 		}
 	}

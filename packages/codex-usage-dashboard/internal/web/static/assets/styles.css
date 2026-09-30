@@ -828,7 +828,7 @@ h1 {
 
 .account-table {
   width: 100%;
-  min-width: 1570px;
+  min-width: 1710px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -858,11 +858,19 @@ h1 {
 .account-table thead th:nth-child(4) { width: 100px; }
 .account-table thead th:nth-child(5) { width: 230px; }
 .account-table thead th:nth-child(6) { width: 100px; }
-.account-table thead th:nth-child(7) { width: 160px; }
-.account-table thead th:nth-child(8) { width: 120px; }
-.account-table thead th:nth-child(9) { width: 140px; }
-.account-table thead th:nth-child(10) { width: 110px; }
-.account-table thead th:nth-child(11) { width: 100px; }
+.account-table thead th:nth-child(7) { width: 140px; }
+.account-table thead th:nth-child(8) { width: 160px; }
+.account-table thead th:nth-child(9) { width: 120px; }
+.account-table thead th:nth-child(10) { width: 140px; }
+.account-table thead th:nth-child(11) { width: 110px; }
+.account-table thead th:nth-child(12) { width: 100px; }
+
+.usage-credits-copy {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
 
 .account-table tbody tr:last-child th,
 .account-table tbody tr:last-child td {
@@ -997,10 +1005,18 @@ h1 {
 
 .remaining-value,
 .reset-credits-value,
+.usage-credits-value,
 .lifetime-value {
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 620;
+}
+
+.usage-credits-value {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lifetime-value,
@@ -1285,7 +1301,7 @@ noscript {
   }
 
   .account-table {
-    min-width: 1570px;
+    min-width: 1710px;
   }
 
   .account-table th,

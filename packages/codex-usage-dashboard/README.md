@@ -23,7 +23,8 @@ The UI has three coordinated views:
 
 - a compact one-row-per-account overview with the full ChatGPT email, plan,
   canonical main weekly usage, remaining percentage, next reset,
-  authoritative earned-reset count when OpenAI reports it, optional all-Codex
+  remaining usage credits and authoritative earned-reset count when OpenAI
+  reports them, optional all-Codex
   lifetime tokens, anchor health, consumer-user and active-chat dropdowns,
   freshness, and state;
 - a compact one-row-per-Linux-user account mapping with anchor/consumer role,
@@ -75,13 +76,25 @@ stacks are independent, survive live refreshes and filter changes, and always
 put unavailable values last. Selecting the global alphabetical/priority preset
 clears both stacks; the reset timeline continues to follow that global order.
 
-Spark and every other model-specific bucket are excluded from both views. The
+Spark and every other model-specific quota bucket are excluded from both views. The
 collector takes main usage only from App Server's authoritative top-level
 `rateLimits` value and requires an exact 10,080-minute window. The detailed
 `GET /api/v1/status` response continues to contain all sanitized buckets for
 diagnostics, while `GET /api/v1/history` contains only opaque account keys and
 reset window/adjustment metadata. Earned-reset counts, lifetime tokens, emails,
 chat names, and user membership are not persisted.
+
+The separate **Usage credits** column reads only the authoritative top-level
+`rateLimits.credits`, never a model-specific bucket or a sum of Linux-user
+observations. It tracks the live remaining balance reported by OpenAI, not
+earned weekly quota resets, tokens, or a dollar amount. Balances can be shared
+across accounts in a workspace, so the dashboard does not add them together.
+Numeric balances are displayed to at most two decimal places without rounding
+up; the tooltip and accessible label retain the full reported decimal value.
+An explicit zero is distinct from an unavailable amount, a credit-availability
+flag without an amount, and unlimited credits. Existing stale-data and source
+mismatch indicators also apply to this balance. Credit balances are display-only
+and no credit history or inferred spending is persisted.
 
 Codex App Server exposes rounded whole-number percentages, reset windows, and
 sometimes an aggregate `availableCount` for earned rate-limit reset credits.

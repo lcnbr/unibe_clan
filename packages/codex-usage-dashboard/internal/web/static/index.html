@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Private account-level Codex quota, reset history, user mapping, and active-turn status for this machine.">
+  <meta name="description" content="Private account-level Codex quota, usage-credit balances, reset history, user mapping, and active-turn status for this machine.">
   <title>Codex capacity</title>
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -46,7 +46,8 @@
           </div>
         </header>
 
-        <div id="accounts" class="account-table-wrap" role="region" aria-labelledby="accounts-heading" aria-busy="true" tabindex="0">
+        <p id="usage-credits-copy" class="usage-credits-copy">Usage credits show OpenAI's reported balance, separate from earned quota resets. Unreported balances are not assumed to be zero.</p>
+        <div id="accounts" class="account-table-wrap" role="region" aria-labelledby="accounts-heading" aria-describedby="usage-credits-copy" aria-busy="true" tabindex="0">
           <div class="table-skeleton" aria-hidden="true"></div>
         </div>
       </section>

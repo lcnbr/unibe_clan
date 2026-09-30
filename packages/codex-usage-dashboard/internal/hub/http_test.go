@@ -118,6 +118,9 @@ func TestStatusExposesOnlyAggregateResetCreditCount(t *testing.T) {
 	if !strings.Contains(string(payload), `"resetCreditsAvailable":2`) {
 		t.Fatalf("status omitted aggregate reset-credit count: %s", payload)
 	}
+	if !strings.Contains(string(payload), `"usageCredits":{"hasCredits":true,"unlimited":false,"balance":"62500"}`) {
+		t.Fatalf("status omitted canonical usage-credit balance: %s", payload)
+	}
 	for _, forbidden := range []string{"rateLimitResetCredits", "opaque-secret"} {
 		if strings.Contains(string(payload), forbidden) {
 			t.Fatalf("status exposed reset-credit detail %q: %s", forbidden, payload)

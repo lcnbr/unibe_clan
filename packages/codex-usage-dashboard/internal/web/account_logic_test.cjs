@@ -436,6 +436,87 @@ test("quota labels omit the approximate-equals glyph", () => {
   assert.doesNotMatch(logic.quotaRemainingLabel(58), /≈/);
 });
 
+test("usage-credit balances accept only bounded ordinary nonnegative decimals", () => {
+  for (const [value, expected] of [["0", 0], ["000.00", 0], ["12.34", 12.34], ["0.001", 0.001],
+    ["9007199254740991", Number.MAX_SAFE_INTEGER], ["9007199254740991.000", Number.MAX_SAFE_INTEGER]]) {
+    assert.equal(logic.parseUsageCreditBalance(value), expected, value);
+  }
+  for (const value of [null, undefined, 0, "", " ", " 1", "1 ", "1\n", "1\r\n", "-1", "+1", "0x10", "1e2", "Infinity", "NaN",
+    ".5", "1.", "1,000", "1.2.3", "9007199254740992", "9007199254740991.001", "9".repeat(64), "0".repeat(65)]) {
+    assert.equal(logic.parseUsageCreditBalance(value), null, String(value));
+  }
+});
+
+test("usage credits retain a reported zero instead of confusing it with missing availability", () => {
+  const zero = logic.usageCreditsPresentation({ usageCredits: { hasCredits: false, unlimited: false, balance: "0.00" } });
+  assert.equal(zero.kind, "balance");
+  assert.equal(zero.label, new Intl.NumberFormat().format(0));
+  assert.equal(zero.balance, 0);
+  assert.equal(zero.detail, "0.00 usage credits remaining, as reported by OpenAI");
+  const noBalance = logic.usageCreditsPresentation({ usageCredits: { hasCredits: false, unlimited: false } });
+  assert.equal(noBalance.kind, "unknown");
+  assert.equal(noBalance.label, "Balance unknown");
+  assert.equal(noBalance.balance, null);
+  assert.equal(logic.usageCreditsPresentation({}).label, "—");
+  const available = logic.usageCreditsPresentation({ usageCredits: { hasCredits: true, unlimited: false } });
+  assert.equal(available.kind, "available");
+  assert.equal(available.label, "Available");
+  assert.equal(available.balance, null);
+});
+
+test("usage-credit display truncates fractional balances but preserves the exact provider value", () => {
+  const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const fractional = logic.usageCreditsPresentation({ usageCredits: { balance: "12.34999" } });
+  assert.equal(fractional.label, format.format(12.34));
+  assert.equal(fractional.detail, "12.34999 usage credits remaining, as reported by OpenAI");
+  for (const exact of ["0.0001", `0.00${"9".repeat(40)}`]) {
+    const tiny = logic.usageCreditsPresentation({ usageCredits: { balance: exact } });
+    assert.equal(tiny.label, `<${format.format(0.01)}`, exact);
+    assert.equal(tiny.detail, `${exact} usage credits remaining, as reported by OpenAI`);
+  }
+  const bigFraction = logic.usageCreditsPresentation({ usageCredits: { balance: "9007199254740990.249" } });
+  const integer = new Intl.NumberFormat().format(9007199254740990);
+  const decimal = new Intl.NumberFormat().formatToParts(1.1).find((part) => part.type === "decimal").value;
+  assert.equal(bigFraction.label, `${integer}${decimal}24`);
+});
+
+test("unlimited usage credits and invalid balances remain explicit nonnumeric states", () => {
+  const unlimited = logic.usageCreditsPresentation({ usageCredits: { hasCredits: false, unlimited: true, balance: "0" } });
+  assert.equal(unlimited.kind, "unlimited");
+  assert.equal(unlimited.label, "Unlimited");
+  assert.equal(unlimited.balance, null);
+  for (const balance of ["-3", "0x20", "", "9007199254740992", "1e309"]) {
+    const invalid = logic.usageCreditsPresentation({ usageCredits: { hasCredits: true, balance } });
+    assert.equal(invalid.kind, "available");
+    assert.equal(invalid.balance, null);
+    assert.doesNotMatch(invalid.detail, /\$|dollar|token/);
+  }
+});
+
+test("usage-credit sorting orders finite amounts then unlimited, with unknown values last in either direction", () => {
+  const rows = [
+    { id: "unknown" },
+    { id: "unlimited", usageCredits: { unlimited: true } },
+    { id: "fractional", usageCredits: { balance: "0.25" } },
+    { id: "zero", usageCredits: { hasCredits: false, balance: "0" } },
+    { id: "available", usageCredits: { hasCredits: true } },
+    { id: "overflow", usageCredits: { balance: "9007199254740992" } },
+    { id: "malformed", usageCredits: { balance: "0x10" } },
+  ];
+  const sort = (direction) => logic.sortRowsByColumns(rows, [{ key: "usageCredits", direction }],
+    (row) => logic.usageCreditsSortValue(row)).map((row) => row.id);
+  assert.deepEqual(sort("asc"), ["zero", "fractional", "unlimited", "unknown", "available", "overflow", "malformed"]);
+  assert.deepEqual(sort("desc"), ["unlimited", "fractional", "zero", "unknown", "available", "overflow", "malformed"]);
+});
+
+test("usage credits never come from earned resets, users, or model-specific buckets", () => {
+  const modelBucket = { id: "codex_model", credits: { hasCredits: true, balance: "999" } };
+  const source = { resetCreditsAvailable: 7, limits: [modelBucket], users: [{ usageCredits: { balance: "888" } }] };
+  assert.equal(logic.usageCreditsPresentation(source).label, "—");
+  assert.equal(logic.usageCreditsSortValue(source), null);
+  assert.equal(logic.usageCreditsPresentation({ ...source, usageCredits: { balance: "2.5" } }).balance, 2.5);
+});
+
 test("lifetime tokens use explicit compact suffixes", () => {
   assert.equal(logic.compactTokenCount(null), "—");
   assert.equal(logic.compactTokenCount(-1), "—");

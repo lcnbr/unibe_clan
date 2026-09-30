@@ -525,6 +525,7 @@ const ACCOUNT_SORT_COLUMNS = [
   { key: "remaining", label: "Remaining" },
   { key: "reset", label: "Next reset" },
   { key: "credits", label: "Resets available" },
+  { key: "usageCredits", label: "Usage credits", help: "Reported remaining usage-credit balance, separate from earned quota-reset credits" },
   { key: "lifetime", label: "Lifetime tokens (all Codex)" },
   { key: "users", label: "Users" },
   { key: "chats", label: "Active chats" },
@@ -580,6 +581,7 @@ function accountColumnValue(account, key) {
     case "remaining": return remainingPercent(account);
     case "reset": return reset ? finiteNumber(reset.resetsAt) : null;
     case "credits": return resetCreditsAvailable(account);
+    case "usageCredits": return accountLogic.usageCreditsSortValue(account);
     case "lifetime": return finiteNumber(account && account.lifetimeTokens);
     case "users": return consumerUsers(account).length;
     case "chats": return chatStatus.kind === "unknown" || chatStatus.kind === "not-applicable"
@@ -648,7 +650,7 @@ function renderAccountSummary(accounts) {
     ? accounts
     : accountLogic.sortRowsByColumns(accounts, accountColumnSort, accountColumnValue, accountSortFallback);
   const table = node("table", "account-table");
-  const caption = node("caption", "visually-hidden", "Main weekly Codex usage by OpenAI account");
+  const caption = node("caption", "visually-hidden", "Main weekly Codex usage and remaining usage credits by OpenAI account");
   const head = node("thead");
   const headingRow = node("tr");
   ACCOUNT_SORT_COLUMNS.forEach((column) => {
@@ -684,7 +686,7 @@ function renderAccountSummary(accounts) {
     }
     if (account.sourceConflict || account.conflict) {
       const conflict = node("span", "source-conflict", "Source mismatch");
-      conflict.title = "Fresh collectors for this account reported different quota data; the canonical source is shown";
+      conflict.title = "Fresh collectors for this account reported different quota or credit data; the canonical source is shown";
       identity.append(conflict);
     }
     identityInner.append(identity);
@@ -752,6 +754,14 @@ function renderAccountSummary(accounts) {
       creditsCell.append(value);
     }
     row.append(creditsCell);
+
+    const usageCreditsCell = node("td", "usage-credits-cell");
+    const usageCredits = accountLogic.usageCreditsPresentation(account);
+    const usageCreditsValue = node("span", usageCredits.kind === "unknown" ? "unavailable-value" : "usage-credits-value", usageCredits.label);
+    usageCreditsValue.title = usageCredits.detail;
+    usageCreditsValue.setAttribute("aria-label", usageCredits.detail);
+    usageCreditsCell.append(usageCreditsValue);
+    row.append(usageCreditsCell);
 
     const lifetimeCell = node("td", "lifetime-cell");
     const lifetime = accountLogic.compactTokenCount(account.lifetimeTokens);
@@ -823,7 +833,7 @@ function renderAccountSummary(accounts) {
     const emptyCell = node("td", "empty-cell", localunitarityOnly
       ? "No matching localunitarity Gmail accounts"
       : "No accounts available");
-    emptyCell.colSpan = 11;
+    emptyCell.colSpan = ACCOUNT_SORT_COLUMNS.length;
     emptyRow.append(emptyCell);
     body.append(emptyRow);
   }
@@ -832,7 +842,7 @@ function renderAccountSummary(accounts) {
   const totalRow = node("tr", "account-total-row");
   const totalLabel = node("th", "lifetime-total-label", "Total lifetime tokens");
   totalLabel.scope = "row";
-  totalLabel.colSpan = 6;
+  totalLabel.colSpan = ACCOUNT_SORT_COLUMNS.findIndex((column) => column.key === "lifetime");
   const totalCell = node("td", "lifetime-total-cell");
   const lifetimeTotal = accountLogic.totalLifetimeTokens(accounts);
   const totalDisplay = accountLogic.compactTokenCount(lifetimeTotal);
@@ -1398,6 +1408,7 @@ function acceptStatus(status) {
       usage ? usage.usedPercent : null,
       usage ? usage.resetsAt : null,
       resetCreditsAvailable(account),
+      account.usageCredits ? [account.usageCredits.hasCredits, account.usageCredits.unlimited, account.usageCredits.balance] : null,
       account.lifetimeTokens,
       account.anchorHealth,
       Array.isArray(account.users) ? account.users.map((user) => [
@@ -1412,7 +1423,7 @@ function acceptStatus(status) {
   }));
   if (announcementSignature !== lastAnnouncementSignature) {
     screenReaderStatus.textContent = lastAnnouncementSignature
-      ? "Account usage or reset state updated."
+      ? "Account usage, credits, or reset state updated."
       : `Usage loaded. ${selectionCount.textContent}.`;
     lastAnnouncementSignature = announcementSignature;
   }

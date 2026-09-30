@@ -28,6 +28,7 @@ func testSnapshot(username string, observedAt time.Time, used int) model.Snapsho
 			UsedPercent: used, WindowDurationMins: &weeklyDuration, ResetsAt: &weeklyReset,
 		},
 		ResetCreditsAvailable: &resetCredits,
+		UsageCredits:          &model.Credits{HasCredits: true, Balance: stringPointer("62500")},
 		ObservedAt:            observedAt,
 		Limits: []model.RateLimit{{
 			ID:   "codex",
@@ -108,6 +109,7 @@ func TestUnavailableRetainsLastGoodAndBecomesStale(t *testing.T) {
 		t.Fatal("transient failure was not marked stale")
 	}
 	if status.State != model.StateUnavailable || status.Account == nil || status.MainUsage == nil ||
+		status.UsageCredits == nil || status.UsageCredits.Balance == nil || *status.UsageCredits.Balance != "62500" ||
 		status.ResetCreditsAvailable == nil || *status.ResetCreditsAvailable != 2 || len(status.Limits) != 1 {
 		t.Fatalf("last-good data was not retained: %#v", status)
 	}
@@ -333,11 +335,13 @@ func TestStatusAndSubscriptionsAreDefensiveCopies(t *testing.T) {
 	status := state.Status()
 	*status.Accounts[0].Account.Email = "mutated@example.com"
 	*status.Accounts[0].MainUsage.ResetsAt = 1
+	*status.Accounts[0].UsageCredits.Balance = "mutated"
 	*status.Accounts[0].ResetCreditsAvailable = 99
 	*status.Accounts[0].Limits[0].Primary.ResetsAt = 1
 	fresh := state.Status()
 	if *fresh.Accounts[0].Account.Email == "mutated@example.com" ||
 		*fresh.Accounts[0].MainUsage.ResetsAt == 1 ||
+		*fresh.Accounts[0].UsageCredits.Balance == "mutated" ||
 		*fresh.Accounts[0].ResetCreditsAvailable == 99 ||
 		*fresh.Accounts[0].Limits[0].Primary.ResetsAt == 1 {
 		t.Fatal("caller mutated hub state through a returned snapshot")
@@ -564,6 +568,40 @@ func TestCorrectFreshAnchorWinsAndReportsHealthPlanAndConflict(t *testing.T) {
 	}
 }
 
+func TestCanonicalUsageCreditsGroupAccountsWithoutSummingCollectors(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	state, err := New([]Identity{{Username: "first", UID: 123}, {Username: "second", UID: 124}}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.now = func() time.Time { return now }
+	first := testSnapshot("first", now.Add(-time.Second), 40)
+	first.Account.Email = stringPointer("shared@example.com")
+	first.UsageCredits.Balance = stringPointer("62500")
+	second := testSnapshot("second", now, 40)
+	second.Account.Email = stringPointer("SHARED@example.com")
+	second.UsageCredits.Balance = stringPointer("62432.3557010000")
+	if err := state.Apply(123, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Apply(124, second); err != nil {
+		t.Fatal(err)
+	}
+	// Ingest must not retain pointers owned by a collector either.
+	*second.UsageCredits.Balance = "mutated"
+	status := state.Status()
+	if len(status.Accounts) != 1 || len(status.Accounts[0].Users) != 2 {
+		t.Fatalf("collector accounts were not grouped: %#v", status)
+	}
+	account := status.Accounts[0]
+	if account.UsageCredits == nil || account.UsageCredits.Balance == nil || *account.UsageCredits.Balance != "62432.3557010000" {
+		t.Fatalf("selected balance was summed or mutated: %#v", account.UsageCredits)
+	}
+	if !account.SourceConflict {
+		t.Fatal("canonical balance disagreement did not mark source conflict")
+	}
+}
+
 func TestSourceConflictUsesQuotaToleranceBoundaries(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	baseline := testSnapshot("first", now, 40)
@@ -674,6 +712,24 @@ func TestSourceConflictUsesQuotaToleranceBoundaries(t *testing.T) {
 			name: "reset credits",
 			mutate: func(snapshot *model.Snapshot) {
 				*snapshot.ResetCreditsAvailable++
+			},
+		},
+		{
+			name: "canonical usage credit balance",
+			mutate: func(snapshot *model.Snapshot) {
+				snapshot.UsageCredits.Balance = stringPointer("62499")
+			},
+		},
+		{
+			name: "canonical usage credit flags",
+			mutate: func(snapshot *model.Snapshot) {
+				snapshot.UsageCredits.Unlimited = true
+			},
+		},
+		{
+			name: "canonical usage credits missing",
+			mutate: func(snapshot *model.Snapshot) {
+				snapshot.UsageCredits = nil
 			},
 		},
 		{

@@ -250,6 +250,24 @@ func sanitizeMainUsage(response codex.RateLimitsResponse) *model.Window {
 	return nil
 }
 
+// sanitizeUsageCredits uses only the authoritative top-level account balance.
+// Model-specific buckets can repeat it or expose unrelated credits and must
+// never be used as a fallback or summed into the account balance.
+func sanitizeUsageCredits(response codex.RateLimitsResponse) *model.Credits {
+	return sanitizeCredits(response.RateLimits.Credits)
+}
+
+func sanitizeCredits(input *codex.CreditsSnapshot) *model.Credits {
+	if input == nil {
+		return nil
+	}
+	return &model.Credits{
+		HasCredits: input.HasCredits,
+		Unlimited:  input.Unlimited,
+		Balance:    safeOptional(input.Balance, 64, true),
+	}
+}
+
 // sanitizeResetCredits forwards only the authoritative aggregate count. App
 // Server may also return opaque credit rows; the client type intentionally
 // cannot retain them and this boundary rejects nonsensical counts.
@@ -283,13 +301,7 @@ func sanitizeLimit(input codex.RateLimitSnapshot, fallbackID string, index int) 
 		SpendControlReached: cloneBool(input.SpendControlReached),
 		ReachedType:         safeOptional(input.RateLimitReachedType, 128, true),
 	}
-	if input.Credits != nil {
-		limit.Credits = &model.Credits{
-			HasCredits: input.Credits.HasCredits,
-			Unlimited:  input.Credits.Unlimited,
-			Balance:    safeOptional(input.Credits.Balance, 64, true),
-		}
-	}
+	limit.Credits = sanitizeCredits(input.Credits)
 	if individual := input.IndividualLimit; individual != nil {
 		limitText := safeText(individual.Limit, 64, false)
 		usedText := safeText(individual.Used, 64, false)

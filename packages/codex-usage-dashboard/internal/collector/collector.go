@@ -350,6 +350,7 @@ func (c *Collector) refresh(ctx context.Context, client appServer) (bool, string
 		}
 		snapshot.Limits = sanitizeLimits(limits)
 		snapshot.MainUsage = sanitizeMainUsage(limits)
+		snapshot.UsageCredits = sanitizeUsageCredits(limits)
 		snapshot.ResetCreditsAvailable = sanitizeResetCredits(limits)
 
 		// Usage and thread metadata are optional enhancements. Their failure

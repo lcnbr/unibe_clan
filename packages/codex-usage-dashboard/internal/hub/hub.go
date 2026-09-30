@@ -641,6 +641,7 @@ func (h *Hub) accountStatusLocked(accountKey string, now time.Time, activities [
 			status.Account.Email = cloneString(&expectedEmail)
 		}
 		status.MainUsage = cloneWindow(selected.snapshot.MainUsage)
+		status.UsageCredits = cloneCredits(selected.snapshot.UsageCredits)
 		status.ResetCreditsAvailable = cloneInt64(selected.snapshot.ResetCreditsAvailable)
 		status.Limits = cloneLimits(selected.snapshot.Limits)
 		status.ObservedAt = selected.snapshot.ObservedAt
@@ -929,6 +930,7 @@ func snapshotsConflict(snapshots []model.Snapshot) bool {
 func quotaSnapshotsEquivalent(left, right model.Snapshot) bool {
 	if !accountsEquivalent(left.Account, right.Account) ||
 		!windowsEquivalent(left.MainUsage, right.MainUsage) ||
+		!creditsEquivalent(left.UsageCredits, right.UsageCredits) ||
 		!int64PointersEqual(left.ResetCreditsAvailable, right.ResetCreditsAvailable) ||
 		len(left.Limits) != len(right.Limits) {
 		return false
@@ -1194,6 +1196,20 @@ func (h *Hub) SeedDemo() {
 		resetPrimary := base.Add(time.Duration(65+index*23) * time.Minute).Unix()
 		resetSecondary := base.Add(time.Duration(3+index) * 24 * time.Hour).Unix()
 		resetCredits := int64(index % 3)
+		var usageCredits *model.Credits
+		switch index % 4 {
+		case 0:
+			balance := "62432.3557010000"
+			usageCredits = &model.Credits{HasCredits: true, Balance: &balance}
+		case 1:
+			balance := "0"
+			usageCredits = &model.Credits{Balance: &balance}
+		case 2:
+			// The balance is not available for every account.
+			usageCredits = &model.Credits{HasCredits: true}
+		case 3:
+			usageCredits = &model.Credits{HasCredits: true, Unlimited: true}
+		}
 		lifetime := int64(1_000_000 + index*125_000)
 		snapshot := model.Snapshot{
 			SchemaVersion:         model.SchemaVersion,
@@ -1205,11 +1221,13 @@ func (h *Hub) SeedDemo() {
 			LifetimeTokens:        &lifetime,
 			LifetimeTokensRead:    true,
 			ResetCreditsAvailable: &resetCredits,
+			UsageCredits:          usageCredits,
 			MainUsage: &model.Window{
 				UsedPercent: index * 7, WindowDurationMins: &longWindow, ResetsAt: &resetSecondary,
 			},
 			Limits: []model.RateLimit{{
 				ID: "codex", Name: &name, PlanType: &plan,
+				Credits:   cloneCredits(usageCredits),
 				Primary:   &model.Window{UsedPercent: index * 11, WindowDurationMins: &shortWindow, ResetsAt: &resetPrimary},
 				Secondary: &model.Window{UsedPercent: index * 7, WindowDurationMins: &longWindow, ResetsAt: &resetSecondary},
 			}},
@@ -1269,14 +1287,7 @@ func cloneLimits(value []model.RateLimit) []model.RateLimit {
 		}
 		copy[i].Primary = cloneWindow(value[i].Primary)
 		copy[i].Secondary = cloneWindow(value[i].Secondary)
-		if value[i].Credits != nil {
-			v := *value[i].Credits
-			if value[i].Credits.Balance != nil {
-				balance := *value[i].Credits.Balance
-				v.Balance = &balance
-			}
-			copy[i].Credits = &v
-		}
+		copy[i].Credits = cloneCredits(value[i].Credits)
 		if value[i].IndividualLimit != nil {
 			v := *value[i].IndividualLimit
 			copy[i].IndividualLimit = &v
@@ -1287,6 +1298,15 @@ func cloneLimits(value []model.RateLimit) []model.RateLimit {
 		}
 	}
 	return copy
+}
+
+func cloneCredits(value *model.Credits) *model.Credits {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	copy.Balance = cloneString(value.Balance)
+	return &copy
 }
 
 func cloneWindow(value *model.Window) *model.Window {
@@ -1320,6 +1340,7 @@ func cloneAccount(value *model.Account) *model.Account {
 func cloneSnapshot(value model.Snapshot) model.Snapshot {
 	value.Account = cloneAccount(value.Account)
 	value.MainUsage = cloneWindow(value.MainUsage)
+	value.UsageCredits = cloneCredits(value.UsageCredits)
 	value.ResetCreditsAvailable = cloneInt64(value.ResetCreditsAvailable)
 	value.LifetimeTokens = cloneInt64(value.LifetimeTokens)
 	value.CodexVersionObservedAt = cloneTime(value.CodexVersionObservedAt)

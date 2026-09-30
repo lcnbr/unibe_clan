@@ -218,6 +218,73 @@
     return `${Number(value)}%`;
   }
 
+  function parseUsageCreditBalance(value) {
+    if (typeof value !== "string" || value.length > 64 || value.trim() !== value || !/^\d+(?:\.\d+)?$/.test(value)) {
+      return null;
+    }
+    const [whole, fraction = ""] = value.split(".");
+    const integer = whole.replace(/^0+(?=\d)/, "");
+    const maximum = String(Number.MAX_SAFE_INTEGER);
+    // Check the decimal text before converting it: Number() can round an
+    // unsafe balance back down to MAX_SAFE_INTEGER.
+    if (integer.length > maximum.length ||
+        (integer.length === maximum.length && integer > maximum) ||
+        (integer === maximum && /[1-9]/.test(fraction))) {
+      return null;
+    }
+    const balance = Number(value);
+    return Number.isFinite(balance) && balance >= 0 ? balance : null;
+  }
+
+  function usageCreditBalanceLabel(exact) {
+    const [whole, fraction = ""] = exact.split(".");
+    if (Number(whole) === 0 && /[1-9]/.test(fraction) && !/[1-9]/.test(fraction.slice(0, 2))) {
+      return `<${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(0.01)}`;
+    }
+    const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(Number(whole));
+    // Truncate rather than round upward, and format the two parts separately
+    // so a large integer cannot erase the provider's fractional balance.
+    const decimals = fraction.slice(0, 2).replace(/0+$/, "");
+    if (!decimals) {
+      return integer;
+    }
+    const decimal = new Intl.NumberFormat().formatToParts(1.1).find((part) => part.type === "decimal").value;
+    const digitFormat = new Intl.NumberFormat(undefined, { useGrouping: false, maximumFractionDigits: 0 });
+    return `${integer}${decimal}${Array.from(decimals, (digit) => digitFormat.format(Number(digit))).join("")}`;
+  }
+
+  function usageCreditsPresentation(account) {
+    // Only the server-selected account balance is canonical. Model buckets
+    // and earned quota-reset credits are not interchangeable with this value.
+    const credits = account && account.usageCredits;
+    if (!credits || typeof credits !== "object") {
+      return { kind: "unknown", label: "—", detail: "OpenAI did not report usage-credit availability or balance", balance: null };
+    }
+    if (credits.unlimited === true) {
+      return { kind: "unlimited", label: "Unlimited", detail: "OpenAI reports unlimited usage credits", balance: null };
+    }
+    const balance = parseUsageCreditBalance(credits.balance);
+    if (balance !== null) {
+      return {
+        kind: "balance",
+        label: usageCreditBalanceLabel(credits.balance),
+        detail: `${credits.balance} usage credits remaining, as reported by OpenAI`,
+        balance,
+      };
+    }
+    if (credits.hasCredits === true) {
+      return { kind: "available", label: "Available", detail: "OpenAI reports usage credits available but no valid numeric balance", balance: null };
+    }
+    return { kind: "unknown", label: "Balance unknown", detail: "OpenAI did not report a valid numeric usage-credit balance; this is not an assumed zero", balance: null };
+  }
+
+  function usageCreditsSortValue(account) {
+    const presentation = usageCreditsPresentation(account);
+    // Unlimited ranks above every accepted finite balance. This is only a
+    // sorting marker, never a reported balance or an aggregate total.
+    return presentation.kind === "unlimited" ? Number.MAX_VALUE : presentation.balance;
+  }
+
   function compactTokenCount(value) {
     if (!Number.isSafeInteger(value) || value < 0) {
       return "—";
@@ -544,6 +611,7 @@
     matchesLocalunitarityAccount,
     nextColumnSort,
     observedTimestamp,
+    parseUsageCreditBalance,
     priorityCompare,
     priorityTier,
     quotaRemainingLabel,
@@ -556,6 +624,8 @@
     selectAccounts,
     sortRowsByColumns,
     totalLifetimeTokens,
+    usageCreditsPresentation,
+    usageCreditsSortValue,
     userAccountRows,
     userChatDisclosureKey,
     userChatStatus,

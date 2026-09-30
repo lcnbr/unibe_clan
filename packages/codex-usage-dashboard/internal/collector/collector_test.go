@@ -442,6 +442,38 @@ func TestMissingControlSocketIsUnavailableRuntimeObservation(t *testing.T) {
 	}
 }
 
+func TestRefreshPublishesCanonicalUsageCreditsAndClearsMissingBalance(t *testing.T) {
+	c := testCollector(t)
+	fake := newFakeAppServer()
+	balance := "62432.3557010000"
+	other := "100000"
+	fake.limits.RateLimits.Credits = &codex.CreditsSnapshot{HasCredits: true, Balance: &balance}
+	fake.limits.RateLimitsByLimitID = map[string]codex.RateLimitSnapshot{
+		"codex": {Credits: &codex.CreditsSnapshot{HasCredits: true, Balance: &other}},
+	}
+	var published model.Snapshot
+	c.publish = func(_ context.Context, snapshot model.Snapshot) error {
+		published = snapshot
+		return nil
+	}
+	if ok, category := c.refresh(context.Background(), fake); !ok || category != "" {
+		t.Fatalf("refresh = (%v, %q)", ok, category)
+	}
+	if published.UsageCredits == nil || published.UsageCredits.Balance == nil || *published.UsageCredits.Balance != balance {
+		t.Fatalf("canonical balance = %#v", published.UsageCredits)
+	}
+	if len(published.Limits) != 1 || *published.Limits[0].Credits.Balance != other {
+		t.Fatal("diagnostic bucket balance was not preserved separately")
+	}
+	fake.limits.RateLimits.Credits = nil
+	if ok, category := c.refresh(context.Background(), fake); !ok || category != "" {
+		t.Fatalf("refresh without credits = (%v, %q)", ok, category)
+	}
+	if published.UsageCredits != nil {
+		t.Fatalf("missing canonical credits retained old or model balance: %#v", published.UsageCredits)
+	}
+}
+
 func TestRefreshPublishesAllowlistedLifetimeAndThreadMetadata(t *testing.T) {
 	c := testCollector(t)
 	fake := newFakeAppServer()

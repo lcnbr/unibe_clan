@@ -38,6 +38,7 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/api/v1/status", h.status)
 	mux.HandleFunc("/api/v1/history", h.history)
+	mux.HandleFunc("/api/v1/storage", h.storage)
 	mux.HandleFunc("/api/v1/events", h.events)
 	if h.Assets != nil {
 		if assets, err := fs.Sub(h.Assets, "assets"); err == nil {
@@ -46,6 +47,17 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 		mux.HandleFunc("/", h.index)
 	}
 	return securityHeaders(allowedHosts.handler(mux)), nil
+}
+
+// Storage is an independent cached feed. HTTP requests never touch the
+// filesystem, start scans, or accept a caller-selected filesystem path.
+func (h HTTPHandler) storage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(h.Hub.StorageStatus())
 }
 
 func (h HTTPHandler) history(w http.ResponseWriter, r *http.Request) {

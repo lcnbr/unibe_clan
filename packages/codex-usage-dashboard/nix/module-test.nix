@@ -284,6 +284,8 @@ let
     ThreadingHTTPServer(("127.0.0.1", 8787), Handler).serve_forever()
   '';
   collector = user: cfg.systemd.services."codex-usage-collector-${user}";
+  storageCollector = user: cfg.systemd.services."codex-storage-collector-${user}";
+  storageTimer = user: cfg.systemd.timers."codex-storage-collector-${user}";
   codexPackagePath = builtins.unsafeDiscardStringContext (
     toString cfg.services.codexUsageDashboard.codexPackage
   );
@@ -311,6 +313,46 @@ let
   expectedUnitNames = lib.sort builtins.lessThan (
     [ "codex-usage-dashboard" ] ++ map (user: "codex-usage-collector-${user}") usernames
   );
+  expectedStorageUnitNames = lib.sort builtins.lessThan (
+    map (user: "codex-storage-collector-${user}") usernames
+  );
+  storageValidationMachine =
+    {
+      enable ? true,
+      socket ? "/run/codex-usage-dashboard/storage.sock",
+      interval ? "15min",
+      home ? "/home/validation-user",
+      normal ? true,
+    }:
+    lib.nixosSystem {
+      inherit system;
+      modules = [
+        ./module.nix
+        ({ ... }: {
+          system.stateVersion = "26.05";
+          services.codexUsageDashboard = {
+            enable = true;
+            package = fakeDashboard;
+            users = [ "validation-user" ];
+            tailscale.enable = false;
+            storage = { inherit enable socket interval; };
+          };
+          users.users.validation-user = {
+            isNormalUser = normal;
+            isSystemUser = !normal;
+            group = "users";
+            inherit home;
+          };
+        })
+      ];
+    };
+  failedStorageAssertionMessages =
+    settings:
+    map (entry: entry.message) (
+      builtins.filter (
+        entry: !entry.assertion && lib.hasInfix "services.codexUsageDashboard.storage" entry.message
+      ) (storageValidationMachine settings).config.assertions
+    );
 
   checks = [
     {
@@ -320,6 +362,94 @@ let
     {
       assertion = generatedUnitNames == expectedUnitNames;
       message = "the dashboard and 23 explicit collector units must be generated";
+    }
+    {
+      assertion =
+        builtins.attrNames (
+          lib.filterAttrs (name: _: lib.hasPrefix "codex-storage-collector-" name) cfg.systemd.services
+        ) == expectedStorageUnitNames
+        &&
+          builtins.attrNames (
+            lib.filterAttrs (name: _: lib.hasPrefix "codex-storage-collector-" name) cfg.systemd.timers
+          ) == expectedStorageUnitNames;
+      message = "each configured normal user must have a separate storage oneshot and timer";
+    }
+    {
+      assertion = builtins.all (
+        user:
+        let
+          unit = storageCollector user;
+          timer = storageTimer user;
+        in
+        unit.serviceConfig.Type == "oneshot"
+        && unit.serviceConfig.User == user
+        && unit.serviceConfig.SupplementaryGroups == [ "codex-usage-dashboard" ]
+        && unit.environment.HOME == "/home/${user}"
+        && !(unit.environment ? CODEX_HOME)
+        && unit.serviceConfig.UMask == "0077"
+        && unit.serviceConfig.ProtectHome == "tmpfs"
+        && unit.serviceConfig.ProtectSystem == "strict"
+        && !(unit.serviceConfig ? BindPaths)
+        &&
+          unit.serviceConfig.BindReadOnlyPaths == [
+            "/home/${user}"
+            "-/shared/${user}"
+          ]
+        && unit.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+        && unit.serviceConfig.IPAddressDeny == "any"
+        && unit.serviceConfig.RemoveIPC == false
+        && unit.serviceConfig.Nice == 19
+        && unit.serviceConfig.IOSchedulingClass == "idle"
+        && unit.serviceConfig.CPUQuota == "20%"
+        && unit.serviceConfig.MemoryMax == "256M"
+        && unit.serviceConfig.TimeoutStartSec == "45s"
+        && unit.wantedBy == [ ]
+        && builtins.elem "codex-usage-dashboard.service" unit.requires
+        && lib.hasInfix "storage-collector --username ${user} --socket /run/codex-usage-dashboard/storage.sock --home-path /home/${user} --shared-path /shared/${user} --scan-timeout 20s --max-entries 250000" unit.serviceConfig.ExecStart
+        && !(lib.hasInfix "--auth-file" unit.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--codex-bin" unit.serviceConfig.ExecStart)
+        && timer.wantedBy == [ "timers.target" ]
+        && timer.timerConfig.OnUnitInactiveSec == "15min"
+        && timer.timerConfig.RandomizedDelaySec == "2min"
+        && timer.timerConfig.Unit == "codex-storage-collector-${user}.service"
+      ) usernames;
+      message = "storage scans must remain owner-UID, read-only, networkless, low-priority bounded services";
+    }
+    {
+      assertion =
+        builtins.length (lib.unique (map (user: (storageTimer user).timerConfig.OnActiveSec) usernames))
+        == builtins.length usernames;
+      message = "first account storage scans must be staggered across distinct startup offsets";
+    }
+    {
+      assertion =
+        builtins.all
+          (
+            settings:
+            let
+              validated = (storageValidationMachine settings).config;
+            in
+            lib.filterAttrs (name: _: lib.hasPrefix "codex-storage-collector-" name) validated.systemd.services
+            == { }
+            &&
+              lib.filterAttrs (name: _: lib.hasPrefix "codex-storage-collector-" name) validated.systemd.timers
+              == { }
+          )
+          [
+            { enable = false; }
+            { normal = false; }
+          ];
+      message = "disabled storage collection and non-normal users must not get storage scanners";
+    }
+    {
+      assertion = builtins.all (settings: failedStorageAssertionMessages settings != [ ]) [
+        { socket = "/tmp/storage.sock"; }
+        { socket = "/run/codex-usage-dashboard/ingest.sock"; }
+        { socket = "/run/codex-usage-dashboard/activity.sock"; }
+        { interval = ""; }
+        { home = "/srv/validation-user"; }
+      ];
+      message = "unsafe storage sockets, empty schedules, and unsupported home roots must fail assertions";
     }
     {
       assertion =
@@ -367,9 +497,10 @@ let
     {
       assertion =
         publicProxy.serviceConfig.DynamicUser
-        && publicProxy.serviceConfig.LoadCredential == [
-          "dashboard.htpasswd:/run/secrets/dashboard.htpasswd"
-        ]
+        &&
+          publicProxy.serviceConfig.LoadCredential == [
+            "dashboard.htpasswd:/run/secrets/dashboard.htpasswd"
+          ]
         && publicProxy.serviceConfig.RuntimeDirectory == "codex-dashboard-public-proxy"
         && publicProxy.serviceConfig.AmbientCapabilities == ""
         && publicProxy.serviceConfig.CapabilityBoundingSet == ""
@@ -426,6 +557,7 @@ let
       assertion =
         lib.hasInfix "serve --listen 127.0.0.1:8787 --allowed-host itphlies.tailb3264.ts.net" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--socket /run/codex-usage-dashboard/ingest.sock" dashboard.serviceConfig.ExecStart
+        && lib.hasInfix "--storage-socket /run/codex-usage-dashboard/storage.sock" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--activity-socket /run/codex-usage-dashboard/activity.sock --activity-socket-group users --activity-lease 30m" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--stale-after 90s --history-file /var/lib/codex-usage-dashboard/account-history.json --history-retention 8784h" dashboard.serviceConfig.ExecStart
         && builtins.all (user: lib.hasInfix "--user ${user}" dashboard.serviceConfig.ExecStart) usernames
@@ -531,30 +663,37 @@ let
       message = "invalid Codex version target paths or versions must fail module assertions";
     }
     {
-      assertion = builtins.any
-        (lib.hasInfix "publicAccess requires services.codexUsageDashboard.enable")
-        (failedPublicAssertionMessages { dashboardEnable = false; });
+      assertion =
+        builtins.any (lib.hasInfix "publicAccess requires services.codexUsageDashboard.enable")
+          (failedPublicAssertionMessages {
+            dashboardEnable = false;
+          });
       message = "public access must require the dashboard service";
     }
     {
-      assertion = builtins.any
-        (lib.hasInfix "publicAccess requires services.tailscale.enable")
-        (failedPublicAssertionMessages { dashboardTailscaleEnable = false; });
+      assertion =
+        builtins.any (lib.hasInfix "publicAccess requires services.tailscale.enable")
+          (failedPublicAssertionMessages {
+            dashboardTailscaleEnable = false;
+          });
       message = "public access must require the Tailscale service";
     }
     {
-      assertion = builtins.any
-        (lib.hasInfix "public proxy and dashboard backend listen ports must differ")
-        (failedPublicAssertionMessages { listen = "127.0.0.1:8788"; });
+      assertion =
+        builtins.any (lib.hasInfix "public proxy and dashboard backend listen ports must differ")
+          (failedPublicAssertionMessages {
+            listen = "127.0.0.1:8788";
+          });
       message = "public access must reject a proxy/backend bind collision";
     }
     {
-      assertion = builtins.all
-        (messages: builtins.any (lib.hasInfix "absolute runtime path outside the Nix store") messages)
-        [
-          (failedPublicAssertionMessages { htpasswdFile = ""; })
-          (failedPublicAssertionMessages { htpasswdFile = "/nix/store/example-dashboard.htpasswd"; })
-        ];
+      assertion =
+        builtins.all
+          (messages: builtins.any (lib.hasInfix "absolute runtime path outside the Nix store") messages)
+          [
+            (failedPublicAssertionMessages { htpasswdFile = ""; })
+            (failedPublicAssertionMessages { htpasswdFile = "/nix/store/example-dashboard.htpasswd"; })
+          ];
       message = "public access must reject empty or Nix-store credential paths";
     }
     {
@@ -639,7 +778,7 @@ pkgs.runCommand "codex-usage-dashboard-module-test" { nativeBuildInputs = [ pkgs
   grep -q '^HTTP/1.1 421 ' "$TMPDIR/reject.headers"
   ! grep -qi '^WWW-Authenticate:' "$TMPDIR/reject.headers"
 
-  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/events /healthz; do
+  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /api/v1/events /healthz; do
     curl --silent --dump-header "$TMPDIR/unauthorized.headers" \
       --output "$TMPDIR/unauthorized.body" \
       --header 'Host: itphlies.tailb3264.ts.net:10000' \
@@ -654,7 +793,7 @@ pkgs.runCommand "codex-usage-dashboard-module-test" { nativeBuildInputs = [ pkgs
     --header 'Host: itphlies.tailb3264.ts.net:10000' \
     http://127.0.0.1:8788/api/v1/status)" = 401
 
-  for path in / /assets/app.js /api/v1/status /api/v1/history /healthz; do
+  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /healthz; do
     curl --fail --silent --dump-header "$TMPDIR/authorized.headers" \
       --output "$TMPDIR/authorized.body" \
       --user dashboard:not-a-secret-test-value \

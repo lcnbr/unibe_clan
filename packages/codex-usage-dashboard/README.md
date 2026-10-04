@@ -19,6 +19,46 @@ external JavaScript, analytics, or third-party request from the dashboard.
 
 ## What the dashboard reports
 
+The page has **Capacity** and **Storage** tabs. Capacity retains the account
+overview, user mapping, and reset history described below. Storage lists every
+configured Linux user (including signed-out users and tracker anchors), with
+their current OpenAI account mapping when known. Storage ownership stays with
+the Linux user when their OpenAI login changes.
+
+### Storage
+
+Each row shows allocated-block and apparent-byte totals for that user's home
+and `/shared/<username>`, plus an expandable largest-directory-first breakdown.
+The breakdown keeps the eight largest sibling directories, up to four visible
+levels and 128 directory nodes across both roots. Directory totals include all
+visited contents, even when smaller directory names are omitted. Files directly
+inside a directory contribute to its total but are not individually disclosed.
+
+Dedicated, unprivileged `codex-storage-collector-<user>` oneshots run independently
+of quota/authentication collection. Their timers refresh about every 15 minutes
+with staggered startup and random jitter. Each scan is limited to 20 seconds and
+250,000 entries, runs at low CPU/I/O priority, and reads only inode metadata. It
+does not open file contents, follow symbolic links, traverse other filesystems,
+or inspect `/common` or `/nix/store`. Inaccessible, changing, cross-device or
+limit-truncated trees are explicitly partial lower bounds; an unavailable root
+or a collector that has not reported is not treated as an empty directory.
+Snapshots older than 35 minutes are marked stale.
+
+Allocated bytes are the sum of inode `st_blocks * 512`, with hard links counted
+once within each scanned root. Apparent bytes are logical lengths; sparse files
+can therefore look much larger. These values are filesystem estimates, not ZFS
+pool usage, dataset quotas, snapshot space or unique compressed physical bytes;
+do not sum them to estimate remaining pool capacity.
+
+The server accepts storage snapshots over the separate peer-UID-authenticated
+`storage.sock`, keeps them only in memory, and serves `/api/v1/storage` as a
+cached read-only endpoint. Selecting or refreshing the Storage tab never starts
+a filesystem walk or accepts arbitrary paths. Directory names are displayed as
+text, not HTML. The existing private tailnet route and authenticated public proxy
+access controls also apply to storage metadata.
+
+### Capacity
+
 The UI has three coordinated views:
 
 - a compact one-row-per-account overview with the full ChatGPT email, plan,
@@ -757,6 +797,7 @@ non-configurable bandwidth limits.
 | --- | --- |
 | `GET /` | Embedded responsive dashboard |
 | `GET /api/v1/status` | Versioned account-grouped snapshot, users, anchors, and active chats |
+| `GET /api/v1/storage` | Cached per-Linux-user home/shared storage totals and bounded directory trees |
 | `GET /api/v1/history` | Private account-keyed reset history without account emails |
 | `GET /api/v1/events` | Server-Sent Events, including initial state and updates |
 | `GET /healthz` | Process health without account data |

@@ -106,6 +106,7 @@ type Hub struct {
 	history         *usagehistory.Tracker
 	historyObserved map[string]historySourceState
 	activitySource  func() []ActivityRef
+	storage         map[string]storageObservation
 }
 
 func New(identities []Identity, staleAfter time.Duration) (*Hub, error) {
@@ -1236,6 +1237,7 @@ func (h *Hub) SeedDemo() {
 		for uid, candidate := range h.byUID {
 			if candidate == username {
 				_ = h.Apply(uid, snapshot)
+				h.seedStorageDemo(uid, username, index, base)
 				break
 			}
 		}

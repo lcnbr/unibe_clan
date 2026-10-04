@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
+	"os"
+	osuser "os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateListenAddress(t *testing.T) {
@@ -149,4 +153,175 @@ func TestServeRejectsUnsafeActivityConfigurationBeforeUserLookup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServeRejectsUnsafeStorageSocketBeforeUserLookup(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"relative", []string{"--storage-socket", "storage.sock"}, "storage socket must be an absolute path"},
+		{"empty", []string{"--storage-socket", ""}, "storage socket must be an absolute path"},
+		{"usage collision", []string{"--socket", "/tmp/usage.sock", "--storage-socket", "/tmp/usage.sock"}, "sockets must use different paths"},
+		{"activity collision", []string{"--activity-socket", "/tmp/activity.sock", "--storage-socket", "/tmp/activity.sock"}, "sockets must use different paths"},
+		{"normalized collision", []string{"--activity-socket", "/tmp/activity.sock", "--storage-socket", "/tmp/nested/../activity.sock"}, "sockets must use different paths"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := runServe(context.Background(), test.args, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("runServe error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestStorageCollectorRejectsUnsafeConfiguration(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no username", nil, "--username"},
+		{"username path", []string{"--username", "../other"}, "--username"},
+		{"relative socket", []string{"--username", "alice", "--socket", "storage.sock"}, "clean absolute path"},
+		{"unclean socket", []string{"--username", "alice", "--socket", "/tmp/../run/storage.sock"}, "clean absolute path"},
+		{"foreign home", []string{"--username", "alice", "--home-path", "/home/bob"}, "storage roots"},
+		{"broad home", []string{"--username", "alice", "--home-path", "/home"}, "storage roots"},
+		{"foreign shared", []string{"--username", "alice", "--shared-path", "/shared/bob"}, "storage roots"},
+		{"zero time", []string{"--username", "alice", "--scan-timeout", "0s"}, "scan-timeout"},
+		{"unbounded time", []string{"--username", "alice", "--scan-timeout", "21s"}, "scan-timeout"},
+		{"zero entries", []string{"--username", "alice", "--max-entries", "0"}, "max-entries"},
+		{"unbounded entries", []string{"--username", "alice", "--max-entries", "250001"}, "max-entries"},
+		{"positionals", []string{"--username", "alice", "extra"}, "no positional arguments"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := runStorageCollector(context.Background(), test.args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("runStorageCollector error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestServeStopsAllIngestSockets(t *testing.T) {
+	currentUser, err := osuser.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep Unix socket paths short even when the Go test name is long.
+	directory, err := os.MkdirTemp("", "storage-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpAddress := httpListener.Addr().String()
+	if err := httpListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sockets := []string{
+		filepath.Join(directory, "usage.sock"),
+		filepath.Join(directory, "activity.sock"),
+		filepath.Join(directory, "storage.sock"),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runServe(ctx, []string{
+			"--listen", httpAddress,
+			"--user", currentUser.Username,
+			"--socket", sockets[0],
+			"--activity-socket", sockets[1],
+			"--storage-socket", sockets[2],
+		}, io.Discard, io.Discard)
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		ready := true
+		for _, path := range sockets {
+			info, err := os.Lstat(path)
+			ready = ready && err == nil && info.Mode()&os.ModeSocket != 0
+		}
+		if ready {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("serve exited before sockets were ready: %v", err)
+		case <-deadline:
+			t.Fatal("serve did not create all ingest sockets")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve shutdown: %v", err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+	for _, path := range sockets {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("ingest socket %s was not removed: %v", path, err)
+		}
+	}
+}
+
+func TestServeIngestFailureStopsOtherServers(t *testing.T) {
+	currentUser, err := osuser.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp("", "storage-fail-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(directory)
+	storagePath := filepath.Join(directory, "storage.sock")
+	if err := os.WriteFile(storagePath, []byte("must remain intact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpAddress := httpListener.Addr().String()
+	if err := httpListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	err = runServe(ctx, []string{
+		"--listen", httpAddress,
+		"--user", currentUser.Username,
+		"--socket", filepath.Join(directory, "usage.sock"),
+		"--activity-socket", filepath.Join(directory, "activity.sock"),
+		"--storage-socket", storagePath,
+	}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "dashboard service stopped") {
+		t.Fatalf("serve error = %v, want ingest startup failure", err)
+	}
+	for _, name := range []string{"usage.sock", "activity.sock"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Errorf("surviving ingest socket %s: %v", name, err)
+		}
+	}
+	data, err := os.ReadFile(storagePath)
+	if err != nil || string(data) != "must remain intact" {
+		t.Fatalf("storage startup replaced a non-socket path: %q, %v", data, err)
+	}
+	listener, err := net.Listen("tcp", httpAddress)
+	if err != nil {
+		t.Fatalf("HTTP listener was not stopped after ingest failure: %v", err)
+	}
+	_ = listener.Close()
 }

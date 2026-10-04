@@ -20,6 +20,7 @@ import (
 
 type IngestServer struct {
 	Hub            *Hub
+	Storage        bool
 	SocketPath     string
 	MaxPayload     int64
 	ReadTimeout    time.Duration
@@ -120,6 +121,23 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
+	if s.Storage {
+		var snapshot model.StorageSnapshot
+		if err := decoder.Decode(&snapshot); err != nil {
+			writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+			return
+		}
+		if err := ensureJSONEOF(decoder); err != nil {
+			writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+			return
+		}
+		if err := s.Hub.ApplyStorage(uid, snapshot); err != nil {
+			writeIngestReply(conn, ingestReply{Error: "rejected"})
+			return
+		}
+		writeIngestReply(conn, ingestReply{OK: true})
+		return
+	}
 	var snapshot model.Snapshot
 	if err := decoder.Decode(&snapshot); err != nil {
 		writeIngestReply(conn, ingestReply{Error: "invalid_payload"})

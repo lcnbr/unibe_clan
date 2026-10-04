@@ -166,6 +166,9 @@ let
   userHome = user: config.users.users.${user}.home;
   userGroup = user: config.users.users.${user}.group;
   codexHome = user: "${userHome user}/.codex";
+  storageUsers = builtins.filter (
+    user: userExists user && config.users.users.${user}.isNormalUser
+  ) cfg.users;
 
   serverCommand = escapeShellArgs (
     [
@@ -181,6 +184,8 @@ let
     ++ [
       "--socket"
       cfg.socket
+      "--storage-socket"
+      cfg.storage.socket
       "--activity-socket"
       cfg.activitySocket
       "--activity-socket-group"
@@ -239,6 +244,25 @@ let
       "${config.systemd.package}/bin/systemd-tmpfiles"
       "--create"
       "--prefix=${codexHome user}"
+    ];
+
+  storageCollectorCommand =
+    user:
+    escapeShellArgs [
+      dashboardBin
+      "storage-collector"
+      "--username"
+      user
+      "--socket"
+      cfg.storage.socket
+      "--home-path"
+      (userHome user)
+      "--shared-path"
+      "/shared/${user}"
+      "--scan-timeout"
+      "20s"
+      "--max-entries"
+      "250000"
     ];
 
   commonHardening = {
@@ -307,6 +331,58 @@ let
         ];
       };
     };
+
+  storageCollectorService =
+    user:
+    nameValuePair "codex-storage-collector-${user}" {
+      description = "Read-only account storage metadata collector for ${user}";
+      after = [
+        "codex-usage-dashboard.service"
+        "${homePreparationService}.service"
+      ];
+      requires = [ "codex-usage-dashboard.service" ];
+      partOf = [ "codex-usage-dashboard.service" ];
+      environment.HOME = userHome user;
+      serviceConfig = commonHardening // {
+        Type = "oneshot";
+        ExecStart = storageCollectorCommand user;
+        User = user;
+        SupplementaryGroups = [ ingestGroup ];
+        UMask = "0077";
+        RemoveIPC = false;
+        # Unlike the app-server collectors, these processes only stat directory
+        # entries. They never launch Codex, read auth files, or write home data.
+        ProtectHome = "tmpfs";
+        BindReadOnlyPaths = [
+          (userHome user)
+          "-/shared/${user}"
+        ];
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        IPAddressDeny = "any";
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        CPUQuota = "20%";
+        MemoryMax = "256M";
+        TimeoutStartSec = "45s";
+      };
+    };
+
+  storageCollectorTimer =
+    index: user:
+    nameValuePair "codex-storage-collector-${user}" {
+      description = "Periodically refresh storage metadata for ${user}";
+      wantedBy = [ "timers.target" ];
+      partOf = [ "codex-usage-dashboard.service" ];
+      timerConfig = {
+        # Spread the first round across the fleet instead of starting all home
+        # walks concurrently at deployment or boot.
+        OnActiveSec = "${toString (15 + index * 12)}s";
+        OnUnitInactiveSec = cfg.storage.interval;
+        RandomizedDelaySec = "2min";
+        AccuracySec = "30s";
+        Unit = "codex-storage-collector-${user}.service";
+      };
+    };
 in
 {
   imports = [ ./public-access.nix ];
@@ -346,6 +422,24 @@ in
       type = types.str;
       default = "${runtimePath}/ingest.sock";
       description = "Unix socket used by collectors to submit snapshots.";
+    };
+
+    storage = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Collect read-only storage metadata for configured normal-user accounts.";
+      };
+      socket = mkOption {
+        type = types.str;
+        default = "${runtimePath}/storage.sock";
+        description = "Dedicated peer-authenticated storage metadata ingest socket.";
+      };
+      interval = mkOption {
+        type = types.str;
+        default = "15min";
+        description = "systemd timer interval between bounded account storage scans.";
+      };
     };
 
     activitySocket = mkOption {
@@ -483,6 +577,23 @@ in
         {
           assertion = cfg.activitySocket != cfg.socket;
           message = "services.codexUsageDashboard.activitySocket and socket must differ";
+        }
+        {
+          assertion = builtins.dirOf cfg.storage.socket == runtimePath;
+          message = "services.codexUsageDashboard.storage.socket must be inside ${runtimePath}";
+        }
+        {
+          assertion = cfg.storage.socket != cfg.socket && cfg.storage.socket != cfg.activitySocket;
+          message = "services.codexUsageDashboard.storage.socket, activitySocket and socket must differ";
+        }
+        {
+          assertion = !cfg.storage.enable || cfg.storage.interval != "";
+          message = "services.codexUsageDashboard.storage.interval must not be empty";
+        }
+        {
+          assertion =
+            !cfg.storage.enable || builtins.all (user: userHome user == "/home/${user}") storageUsers;
+          message = "services.codexUsageDashboard.storage requires account homes at /home/<username>";
         }
         {
           assertion = cfg.activityLease != "";
@@ -632,7 +743,14 @@ in
           };
         };
       }
-      // builtins.listToAttrs (map collectorService cfg.users);
+      // builtins.listToAttrs (map collectorService cfg.users)
+      // lib.optionalAttrs cfg.storage.enable (
+        builtins.listToAttrs (map storageCollectorService storageUsers)
+      );
+
+      systemd.timers = lib.optionalAttrs cfg.storage.enable (
+        builtins.listToAttrs (lib.imap0 storageCollectorTimer storageUsers)
+      );
     }
 
     (mkIf cfg.tailscale.enable {

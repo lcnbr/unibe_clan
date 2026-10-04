@@ -23,6 +23,7 @@ import (
 	"codex-usage-dashboard/internal/collector"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/hub"
+	"codex-usage-dashboard/internal/storage"
 	"codex-usage-dashboard/internal/web"
 )
 
@@ -55,6 +56,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runServe(ctx, args[1:], stdout, stderr)
 	case "collector":
 		return runCollector(ctx, args[1:], stderr)
+	case "storage-collector":
+		return runStorageCollector(ctx, args[1:], stderr)
 	case "hook-report":
 		return runHookReport(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "version", "--version", "-version":
@@ -73,6 +76,7 @@ func printUsage(writer io.Writer) {
 	_, _ = fmt.Fprintln(writer, `Usage:
   codex-usage-dashboard serve [options]
   codex-usage-dashboard collector [options]
+  codex-usage-dashboard storage-collector [options]
   codex-usage-dashboard hook-report --socket PATH
   codex-usage-dashboard version
 
@@ -187,6 +191,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	flags.SetOutput(stderr)
 	listenAddress := flags.String("listen", "127.0.0.1:8787", "literal loopback HTTP address")
 	socketPath := flags.String("socket", "/run/codex-usage-dashboard/ingest.sock", "collector ingest Unix socket")
+	storageSocketPath := flags.String("storage-socket", "/run/codex-usage-dashboard/storage.sock", "storage collector ingest Unix socket")
 	activitySocketPath := flags.String("activity-socket", "/run/codex-usage-dashboard/activity.sock", "managed hook activity Unix socket")
 	activitySocketGroup := flags.String("activity-socket-group", "", "group owning the managed hook activity socket")
 	activityLease := flags.Duration("activity-lease", 30*time.Minute, "active-turn expiry without a hook event")
@@ -231,6 +236,12 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if filepath.Clean(*activitySocketPath) == filepath.Clean(*socketPath) {
 		return errors.New("activity and ingest sockets must use different paths")
+	}
+	if *storageSocketPath == "" || !filepath.IsAbs(*storageSocketPath) {
+		return errors.New("storage socket must be an absolute path")
+	}
+	if filepath.Clean(*storageSocketPath) == filepath.Clean(*socketPath) || filepath.Clean(*storageSocketPath) == filepath.Clean(*activitySocketPath) {
+		return errors.New("storage, activity and ingest sockets must use different paths")
 	}
 	if *activityLease <= 0 || *activityLease > 24*time.Hour {
 		return errors.New("activity-lease must be greater than zero and no more than 24 hours")
@@ -326,10 +337,21 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		SocketGroupID:  activitySocketGroupID,
 		MaxConnections: max(8, len(identities)*2),
 	}
+	storageIngest := &hub.IngestServer{
+		Hub:            state,
+		SocketPath:     *storageSocketPath,
+		Storage:        true,
+		MaxPayload:     256 << 10,
+		ReadTimeout:    5 * time.Second,
+		MaxConnections: max(8, len(identities)*2),
+	}
 
-	errC := make(chan error, 3)
-	go func() { errC <- ingest.Serve(ctx) }()
-	go func() { errC <- activityIngest.Serve(ctx) }()
+	serviceCtx, cancelServices := context.WithCancel(ctx)
+	defer cancelServices()
+	errC := make(chan error, 4)
+	go func() { errC <- ingest.Serve(serviceCtx) }()
+	go func() { errC <- activityIngest.Serve(serviceCtx) }()
+	go func() { errC <- storageIngest.Serve(serviceCtx) }()
 	go func() {
 		err := httpServer.Serve(listener)
 		if errors.Is(err, http.ErrServerClosed) {
@@ -339,18 +361,75 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}()
 	_, _ = fmt.Fprintf(stdout, "listening on http://%s\n", listener.Addr())
 
+	var serviceErr error
+	completed := 0
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-		return nil
 	case err := <-errC:
-		if err == nil {
-			return nil
+		completed++
+		if err != nil {
+			serviceErr = errors.New("dashboard service stopped")
 		}
-		return errors.New("dashboard service stopped")
 	}
+	cancelServices()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+	_ = httpServer.Close()
+	for completed < 4 {
+		select {
+		case <-errC:
+			completed++
+		case <-shutdownCtx.Done():
+			return errors.New("dashboard shutdown timed out")
+		}
+	}
+	return serviceErr
+}
+
+func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("storage-collector", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	username := flags.String("username", "", "fixed Linux username represented by this collector")
+	socketPath := flags.String("socket", "/run/codex-usage-dashboard/storage.sock", "dashboard storage ingest Unix socket")
+	homePath := flags.String("home-path", "", "account home directory")
+	sharedPath := flags.String("shared-path", "", "account shared directory")
+	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "maximum time spent walking filesystem metadata")
+	maxEntries := flags.Int("max-entries", 250000, "maximum metadata entries inspected per scan")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("storage-collector accepts no positional arguments")
+	}
+	if strings.TrimSpace(*username) == "" || *username != strings.TrimSpace(*username) || strings.ContainsAny(*username, "/\\\x00\r\n") || *username == "." || *username == ".." {
+		return errors.New("--username must be a nonempty Linux username")
+	}
+	if *socketPath == "" || !filepath.IsAbs(*socketPath) || filepath.Clean(*socketPath) != *socketPath {
+		return errors.New("storage socket must be a clean absolute path")
+	}
+	if *homePath == "" {
+		*homePath = filepath.Join("/home", *username)
+	}
+	if *sharedPath == "" {
+		*sharedPath = filepath.Join("/shared", *username)
+	}
+	if *homePath != filepath.Join("/home", *username) || *sharedPath != filepath.Join("/shared", *username) {
+		return errors.New("storage roots must be the account's /home/USERNAME and /shared/USERNAME directories")
+	}
+	if *scanTimeout <= 0 || *scanTimeout > 20*time.Second {
+		return errors.New("scan-timeout must be greater than zero and no more than 20 seconds")
+	}
+	if *maxEntries <= 0 || *maxEntries > 250000 {
+		return errors.New("max-entries must be between 1 and 250000")
+	}
+	return storage.Run(ctx, storage.Config{
+		Username:    *username,
+		SocketPath:  *socketPath,
+		Roots:       []storage.RootConfig{{Label: "home", Path: *homePath}, {Label: "shared", Path: *sharedPath}},
+		ScanTimeout: *scanTimeout,
+		MaxEntries:  *maxEntries,
+	})
 }
 
 func resolveGroupID(name string) (*int, error) {

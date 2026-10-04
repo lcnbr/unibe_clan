@@ -27,6 +27,19 @@ const priorityBasisGroup = document.getElementById("priority-basis");
 const priorityBasisInputs = Array.from(document.querySelectorAll('input[name="priority-basis"]'));
 const selectionCount = document.getElementById("selection-count");
 const accountLogic = window.AccountLogic;
+const storageLogic = window.StorageLogic;
+const capacityTab = document.getElementById("capacity-tab");
+const storageTab = document.getElementById("storage-tab");
+const capacityPanel = document.getElementById("capacity-panel");
+const storagePanel = document.getElementById("storage-panel");
+const storageUsersRoot = document.getElementById("storage-users");
+const storageCount = document.getElementById("storage-count");
+const storageSearch = document.getElementById("storage-search");
+const storageRefresh = document.getElementById("storage-refresh");
+const storageRequestStatus = document.getElementById("storage-request-status");
+const storageDemoBanner = document.getElementById("storage-demo-banner");
+const capacityFooter = document.getElementById("capacity-footer");
+const storageFooter = document.getElementById("storage-footer");
 
 let currentStatus = null;
 let historyStatus = null;
@@ -45,6 +58,10 @@ let accountColumnSort = [];
 let userColumnSort = [];
 const openDisclosureKeys = new Set();
 const adjustmentDetailDefault = "";
+let activeDashboardTab = "capacity";
+let storageStatus = null;
+let storageRequestPending = false;
+const storageDisclosureState = new Map();
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -1353,7 +1370,7 @@ function render() {
   renderAccountSummary(accounts);
   renderUserMapping(accounts);
   renderTimeline(accounts);
-  demoBanner.hidden = !currentStatus.demo;
+  demoBanner.hidden = activeDashboardTab === "storage" || !currentStatus.demo;
   updatedAt.textContent = relativeTime(currentStatus.generatedAt);
   const generated = validDate(currentStatus.generatedAt);
   if (generated) {
@@ -1530,6 +1547,251 @@ function connectEvents() {
   });
 }
 
+function storageKey(username, root, path = "") {
+  return JSON.stringify([username, root, path]);
+}
+
+function storageDisclosure(key, className, open = false) {
+  const details = node("details", className);
+  details.dataset.storageKey = key;
+  details.open = storageDisclosureState.has(key) ? storageDisclosureState.get(key) : open;
+  details.addEventListener("toggle", () => {
+    if (storageUsersRoot.contains(details)) {
+      storageDisclosureState.set(key, details.open);
+    }
+  });
+  return details;
+}
+
+function storageAmount(value, partial = false) {
+  const amount = storageLogic.bytes(value);
+  const text = `${partial && amount !== null ? "≥ " : ""}${storageLogic.formatBytes(amount)}`;
+  const element = node("span", "storage-amount", text);
+  if (amount === null) {
+    element.classList.add("unavailable-value");
+  } else {
+    element.title = `${partial ? "At least " : ""}${amount.toLocaleString()} bytes`;
+  }
+  return element;
+}
+
+function storageMetric(label, value, partial = false) {
+  const metric = node("span", "storage-metric");
+  metric.append(node("span", "storage-metric-label", label), storageAmount(value, partial));
+  return metric;
+}
+
+function storageBar(value, total) {
+  const bar = node("span", "storage-bar");
+  bar.setAttribute("aria-hidden", "true");
+  bar.hidden = storageLogic.bytes(value) === null || storageLogic.bytes(total) === null;
+  const fill = node("span", "storage-bar-fill");
+  fill.style.width = `${storageLogic.barPercent(value, total)}%`;
+  bar.append(fill);
+  return bar;
+}
+
+function renderStorageDirectory(user, root, directory, rootBytes, partial, depth = 0) {
+  const children = storageLogic.directories(directory);
+  const key = storageKey(user.username, root.label, directory.path);
+  const hasChildren = children.length > 0;
+  const wrapper = hasChildren ? storageDisclosure(key, "storage-directory") : node("div", "storage-directory storage-leaf");
+  const row = node(hasChildren ? "summary" : "div", "storage-directory-row");
+  const identity = node("span", "storage-directory-identity");
+  const name = node("span", "storage-directory-name", directory.name);
+  name.title = directory.path;
+  identity.append(name, storageBar(directory.allocatedBytes, rootBytes));
+  row.append(identity, storageMetric("Allocated", directory.allocatedBytes, partial),
+    storageMetric("Apparent", directory.apparentBytes, partial));
+  wrapper.append(row);
+  if (hasChildren) {
+    const nested = node("div", "storage-directory-children");
+    nested.append(node("p", "storage-directory-path", directory.path));
+    // The service bounds the tree. Keep a client-side depth cap as well.
+    if (depth < 6) {
+      children.forEach((child) => nested.append(renderStorageDirectory(user, root, child, rootBytes, partial, depth + 1)));
+    }
+    if (directory.childrenTruncated || depth >= 6) {
+      nested.append(node("p", "storage-retained-copy", "Largest children shown; additional directories are not retained in this snapshot."));
+    }
+    wrapper.append(nested);
+  } else if (directory.childrenTruncated) {
+    wrapper.append(node("p", "storage-retained-copy", "Deeper directories are not retained in this snapshot."));
+  }
+  return wrapper;
+}
+
+function renderStorageRoot(user, root) {
+  const allocated = storageLogic.rootMeasurement(root, "allocatedBytes");
+  const apparent = storageLogic.rootMeasurement(root, "apparentBytes");
+  const partial = root.state !== "ok" || root.complete !== true;
+  const key = storageKey(user.username, root.label);
+  const wrapper = storageDisclosure(key, "storage-root", true);
+  const summary = node("summary", "storage-root-summary");
+  const identity = node("span", "storage-root-identity");
+  identity.append(node("span", "storage-root-label", titleCase(root.label)), node("code", "storage-root-path", root.path || "Path unavailable"));
+  summary.append(identity, storageMetric("Allocated", allocated, partial), storageMetric("Apparent", apparent, partial));
+  wrapper.append(summary);
+  const content = node("div", "storage-root-content");
+  if (allocated === null && apparent === null) {
+    content.append(node("p", "storage-empty", "This directory could not be measured. Its size is unknown, not zero."));
+  } else {
+    const entries = storageLogic.bytes(root.entries);
+    const skipped = storageLogic.bytes(root.skippedEntries);
+    const scanCopy = [];
+    if (entries !== null) scanCopy.push(`${entries.toLocaleString()} entries measured`);
+    if (skipped !== null && skipped > 0) scanCopy.push(`${skipped.toLocaleString()} entries skipped`);
+    if (partial) scanCopy.push("Partial scan: sizes are lower bounds");
+    if (scanCopy.length) content.append(node("p", "storage-root-meta", scanCopy.join(" · ")));
+    const children = storageLogic.directories(root);
+    if (children.length) {
+      children.forEach((directory) => content.append(renderStorageDirectory(user, root, directory, allocated, partial)));
+      content.append(node("p", "storage-retained-copy", "Largest retained directories shown. Files directly in this root are included in its total."));
+    } else {
+      content.append(node("p", "storage-empty", "No directory breakdown is available; files may still contribute to this total."));
+    }
+  }
+  wrapper.append(content);
+  return wrapper;
+}
+
+function renderStorageUser(user) {
+  const totals = storageLogic.userTotals(user);
+  const stale = storageLogic.isStale(user);
+  const wrapper = storageDisclosure(storageKey(user.username, "user"), "storage-user");
+  const summary = node("summary", "storage-user-summary");
+  const identity = node("span", "storage-user-identity");
+  identity.append(node("span", "storage-username", user.username));
+  const email = user.account && typeof user.account.email === "string" ? user.account.email : "";
+  identity.append(node("span", "storage-account", email || "No current OpenAI account reported"));
+  const biggest = storageLogic.largestDirectory(user);
+  if (biggest) {
+    identity.append(node("span", "storage-biggest", `Largest directory: ${biggest.root.label}/${biggest.entry.path} · ${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
+  }
+  const freshness = node("span", "storage-freshness");
+  let badgeText = !user.storage ? "Awaiting scan" : totals.knownRoots === 0 ? "Scan unavailable"
+    : totals.partial ? "Partial scan" : "Complete scan";
+  if (stale && totals.knownRoots > 0) badgeText = "Stale scan";
+  const badge = node("span", `status-pill${stale || totals.partial ? " warning" : ""}`, badgeText);
+  freshness.append(badge);
+  const observed = validDate(user.storage && user.storage.observedAt);
+  if (observed && observed.getUTCFullYear() > 1) {
+    const time = timeNode("storage-observed", observed, relativeTime(observed.toISOString()));
+    time.dataset.relativeTime = observed.toISOString();
+    freshness.append(time);
+  } else {
+    freshness.append(node("span", "storage-observed", "No scan saved"));
+  }
+  summary.append(identity, storageMetric("Allocated total", totals.allocatedBytes, totals.partial),
+    storageMetric("Apparent total", totals.apparentBytes, totals.partial), freshness);
+  wrapper.append(summary);
+  const content = node("div", "storage-user-content");
+  if (user.role === "anchor") content.append(node("p", "storage-root-meta", "Tracker-only account"));
+  const roots = storageLogic.roots(user);
+  if (roots.length) {
+    roots.forEach((root) => content.append(renderStorageRoot(user, root)));
+    if (!roots.some((root) => root.label === "home") || !roots.some((root) => root.label === "shared")) {
+      content.append(node("p", "storage-root-meta", "A configured root is missing from this snapshot; the total is a lower bound."));
+    }
+  } else {
+    content.append(node("p", "storage-empty", "No storage snapshot has been saved for this user yet. Background scans run independently of this page."));
+  }
+  wrapper.append(content);
+  return wrapper;
+}
+
+function renderStorage() {
+  if (!storageStatus) return;
+  storageUsersRoot.querySelectorAll("details[data-storage-key]").forEach((details) => {
+    storageDisclosureState.set(details.dataset.storageKey, details.open);
+  });
+  const focused = document.activeElement;
+  const focusedKey = focused && focused.tagName === "SUMMARY" && focused.parentElement
+    ? focused.parentElement.dataset.storageKey : null;
+  const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value);
+  const fragment = document.createDocumentFragment();
+  users.forEach((user) => fragment.append(renderStorageUser(user)));
+  if (!users.length) fragment.append(node("p", "storage-empty", storageSearch.value.trim()
+    ? "No users match this username, account or directory." : "No users are configured for storage reporting."));
+  storageUsersRoot.replaceChildren(fragment);
+  const total = storageLogic.selectUsers(storageStatus.users, "").length;
+  storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest first`;
+  storageDemoBanner.hidden = !storageStatus.demo;
+  if (focusedKey) {
+    const target = Array.from(storageUsersRoot.querySelectorAll("details[data-storage-key]"))
+      .find((details) => details.dataset.storageKey === focusedKey);
+    if (target) target.querySelector("summary").focus({ preventScroll: true });
+  }
+}
+
+async function fetchStorage() {
+  if (storageRequestPending || activeDashboardTab !== "storage" || document.hidden) return;
+  // Re-evaluate cached scan age even when this refresh subsequently fails.
+  // This runs on the minute poll, not on every quota update or clock tick.
+  if (storageStatus) renderStorage();
+  storageRequestPending = true;
+  storageRefresh.disabled = true;
+  storageUsersRoot.setAttribute("aria-busy", "true");
+  storageRequestStatus.textContent = "Loading cached snapshot…";
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch("/api/v1/storage", { cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
+    if (!response.ok) throw new Error("storage request failed");
+    const snapshot = await response.json();
+    if (!storageLogic.validSnapshot(snapshot)) throw new Error("invalid storage snapshot");
+    if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
+    renderStorage();
+    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · scans refresh in the background`;
+  } catch {
+    storageRequestStatus.textContent = storageStatus
+      ? "Snapshot refresh unavailable. Previously loaded scans are still shown."
+      : "Storage snapshot unavailable. Try refreshing in a moment.";
+    if (!storageStatus) storageUsersRoot.replaceChildren(node("p", "storage-empty", "No cached storage information is available yet. Sizes are unknown, not zero."));
+  } finally {
+    window.clearTimeout(timeout);
+    storageRequestPending = false;
+    storageRefresh.disabled = false;
+    storageUsersRoot.setAttribute("aria-busy", "false");
+  }
+}
+
+function setDashboardTab(tab, updateHash = false) {
+  activeDashboardTab = tab === "storage" ? "storage" : "capacity";
+  const showStorage = activeDashboardTab === "storage";
+  capacityTab.setAttribute("aria-selected", String(!showStorage));
+  storageTab.setAttribute("aria-selected", String(showStorage));
+  capacityTab.tabIndex = showStorage ? -1 : 0;
+  storageTab.tabIndex = showStorage ? 0 : -1;
+  capacityPanel.hidden = showStorage;
+  storagePanel.hidden = !showStorage;
+  capacityFooter.hidden = showStorage;
+  storageFooter.hidden = !showStorage;
+  demoBanner.hidden = showStorage || !currentStatus || !currentStatus.demo;
+  if (updateHash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${activeDashboardTab}`);
+  if (showStorage) fetchStorage();
+  else if (currentStatus) renderTimeline(displayedAccounts());
+}
+
+[capacityTab, storageTab].forEach((tab, index, tabs) => {
+  tab.addEventListener("click", () => setDashboardTab(index === 1 ? "storage" : "capacity", true));
+  tab.addEventListener("keydown", (event) => {
+    const destination = event.key === "Home" ? 0 : event.key === "End" ? 1
+      : event.key === "ArrowRight" ? (index + 1) % tabs.length
+      : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : null;
+    if (destination === null) return;
+    event.preventDefault();
+    tabs[destination].focus();
+    setDashboardTab(destination === 1 ? "storage" : "capacity", true);
+  });
+});
+storageSearch.addEventListener("input", renderStorage);
+storageRefresh.addEventListener("click", fetchStorage);
+window.addEventListener("hashchange", () => setDashboardTab(storageLogic.tabFromHash(window.location.hash)));
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && activeDashboardTab === "storage") fetchStorage();
+});
+
 earlierButton.addEventListener("click", () => {
   if (timelineRange) {
     timelineRoot.scrollBy({ left: -7 * timelineRange.dayWidth, behavior: scrollBehavior(true) });
@@ -1608,6 +1870,8 @@ if ("ResizeObserver" in window) {
 fetchStatus();
 fetchHistory();
 connectEvents();
+setDashboardTab(storageLogic.tabFromHash(window.location.hash));
 window.setInterval(updateClockText, 1000);
 window.setInterval(fetchStatus, 60000);
 window.setInterval(fetchHistory, 60000);
+window.setInterval(fetchStorage, 60000);

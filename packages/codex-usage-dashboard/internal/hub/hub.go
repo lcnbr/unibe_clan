@@ -107,6 +107,7 @@ type Hub struct {
 	historyObserved map[string]historySourceState
 	activitySource  func() []ActivityRef
 	storage         map[string]storageObservation
+	filesystemQuota map[string]filesystemQuotaObservation
 }
 
 func New(identities []Identity, staleAfter time.Duration) (*Hub, error) {

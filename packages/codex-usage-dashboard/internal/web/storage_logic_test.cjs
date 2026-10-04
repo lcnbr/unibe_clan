@@ -15,6 +15,15 @@ function user(username, roots, extra = {}) {
   return { username, role: "consumer", storage: { schemaVersion: 1, roots }, ...extra };
 }
 
+function quota(label, usedBytes, extra = {}) {
+  return { label, path: `/${label}/user`, state: "ok", dataset: `pool/${label}`, scope: label === "home" ? "dataset" : "user",
+    usedBytes, quotaBytes: 100, availableBytes: 100 - usedBytes, filesystemAvailableBytes: 1000, quotaKind: "quota", ...extra };
+}
+
+function quotaReport(roots, extra = {}) {
+  return { schemaVersion: 1, username: "user", observedAt: "2026-10-04T11:59:00Z", roots, ...extra };
+}
+
 test("byte measurements distinguish zero from absent, unsafe and malformed values", () => {
   assert.equal(logic.bytes(0), 0);
   assert.equal(logic.bytes(1024), 1024);
@@ -51,16 +60,85 @@ test("unavailable or missing roots are not counted as empty directories", () => 
   });
 });
 
+test("legacy unscanned partial roots with zero entries are unknown, not zero", () => {
+  const unscanned = root("shared", 0, { state: "partial", complete: false, entries: 0 });
+  assert.equal(logic.rootMeasurement(unscanned, "allocatedBytes"), null);
+  assert.equal(logic.rootMeasurement(unscanned, "apparentBytes"), null);
+  assert.equal(logic.userTotals(user("u", [unscanned])).knownRoots, 0);
+  assert.equal(logic.rootMeasurement(root("home", 0, { entries: 1 }), "allocatedBytes"), 0);
+});
+
 test("unsupported root labels and report schemas never enter totals", () => {
   assert.equal(logic.userTotals(user("u", [root("nix", 9999)])).allocatedBytes, null);
   assert.equal(logic.userTotals({ storage: { schemaVersion: 2, roots: [root("home", 100)] } }).allocatedBytes, null);
 });
 
-test("users include anchors and signed-out accounts and sort largest first, unknown last", () => {
-  const source = [user("codex-10", [root("home", 5)]), { username: "no-scan" },
-    user("codex-dummy-0", [root("home", 100)], { role: "anchor" }), user("codex-2", [root("home", 5)])];
+test("users include anchors and signed-out accounts and sort home ZFS usage first, unknown last", () => {
+  const source = [user("codex-10", [root("home", 500)], { filesystemQuota: quotaReport([quota("home", 5)]) }), { username: "no-scan" },
+    user("codex-dummy-0", [root("home", 1)], { role: "anchor", filesystemQuota: quotaReport([quota("home", 100)]) }),
+    user("codex-2", [root("home", 10)], { filesystemQuota: quotaReport([quota("home", 5)]) })];
   assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["codex-dummy-0", "codex-2", "codex-10", "no-scan"]);
   assert.equal(source[0].username, "codex-10");
+});
+
+test("sorting never substitutes partial scans or adds shared user space to home usage", () => {
+  const source = [user("no-quota", [root("home", 1000000)]),
+    user("largest-shared", [root("home", 1000)], { filesystemQuota: quotaReport([quota("home", 10), quota("shared", 1000000)]) }),
+    user("largest-home", [], { filesystemQuota: quotaReport([quota("home", 20)]) })];
+  assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["largest-home", "largest-shared", "no-quota"]);
+});
+
+test("filesystem roots require the supported report version and correct accounting scope", () => {
+  const fixture = { filesystemQuota: quotaReport([quota("home", 10), quota("shared", 20)]) };
+  assert.equal(logic.quotaMeasurement(logic.quotaRoot(fixture, "home"), "usedBytes"), 10);
+  assert.equal(logic.quotaMeasurement(logic.quotaRoot(fixture, "shared"), "usedBytes"), 20);
+  assert.deepEqual(logic.quotaRoots({ filesystemQuota: quotaReport([], { schemaVersion: 2 }) }), []);
+  assert.equal(logic.quotaRoot({ filesystemQuota: quotaReport([quota("home", 99, { scope: "user" })]) }, "home"), null);
+  assert.equal(logic.quotaRoot({ filesystemQuota: quotaReport([quota("shared", 99, { scope: "dataset" })]) }, "shared"), null);
+  assert.equal(logic.quotaRoot({}, "home"), null);
+});
+
+test("unlimited quotas require an explicit null on available accounting, not an unavailable or missing root", () => {
+  assert.equal(logic.quotaLimitText(quota("home", 10, { quotaBytes: null, quotaKind: "none" })), "Unlimited");
+  for (const value of [null, quota("home", 10, { state: "unavailable", quotaBytes: null }),
+    quota("home", 10, { quotaBytes: undefined }), quota("home", 10, { quotaBytes: -1 })]) {
+    assert.equal(logic.quotaLimitText(value), "Unknown");
+    assert.equal(logic.quotaUnlimited(value), false);
+  }
+  assert.equal(logic.quotaMeasurement(quota("home", 10, { state: "unavailable" }), "usedBytes"), null);
+});
+
+test("quota free uses authoritative available including zero, unlimited free uses shared filesystem capacity", () => {
+  const full = quota("home", 100, { availableBytes: 0 });
+  assert.equal(logic.quotaFree(full), 0);
+  assert.equal(logic.quotaLimitText(full), "100 B");
+  assert.equal(logic.quotaFree(quota("home", 10, { availableBytes: 12 })), 12);
+  assert.equal(logic.quotaFree(quota("shared", 10, { quotaBytes: null, quotaKind: "none", availableBytes: null })), 1000);
+  assert.equal(logic.quotaFree(quota("shared", 10, { quotaBytes: null, filesystemAvailableBytes: null })), null);
+  assert.equal(logic.quotaFree(quota("home", 10, { state: "unavailable", availableBytes: 0 })), null);
+});
+
+test("filesystem accounting freshness is independent of directory scan timestamps and expires at five minutes", () => {
+  const now = Date.parse("2026-10-04T12:00:00Z");
+  const fixture = { quotaStale: false, stale: true, storage: { observedAt: "2026-10-04T10:00:00Z" },
+    filesystemQuota: quotaReport([quota("home", 10)]) };
+  assert.equal(logic.quotaIsStale(fixture, now), false);
+  assert.equal(logic.quotaIsStale({ ...fixture, quotaStale: true }, now), true);
+  assert.equal(logic.quotaIsStale({ ...fixture, filesystemQuota: quotaReport([], { observedAt: "2026-10-04T11:55:00Z" }) }, now), false);
+  assert.equal(logic.quotaIsStale({ ...fixture, filesystemQuota: quotaReport([], { observedAt: "2026-10-04T11:54:59Z" }) }, now), true);
+  for (const observedAt of ["2026-10-04T12:00:01Z", "invalid", "", undefined]) {
+    assert.equal(logic.quotaIsStale({ ...fixture, filesystemQuota: quotaReport([], { observedAt }) }, now), true);
+  }
+  assert.equal(logic.quotaIsStale({}, now), true);
+});
+
+test("known scan limit reasons are explicit without inventing a reason for other failures", () => {
+  assert.equal(logic.scanLimitText({ scanLimit: "entry_limit" }), "Entry limit reached");
+  assert.equal(logic.scanLimitText({ scanLimit: "time_limit" }), "Scan time limit reached");
+  assert.equal(logic.scanLimitText({ scanLimit: "cancelled" }), "Scan cancelled");
+  assert.equal(logic.scanLimitText({}), "");
+  assert.equal(logic.scanLimitText({ scanLimit: "other" }), "");
+  assert.equal(logic.scanLimitText({ scanLimit: "toString" }), "");
 });
 
 test("search matches username, current email, root and nested paths", () => {
@@ -70,6 +148,7 @@ test("search matches username, current email, root and nested paths", () => {
     assert.equal(logic.selectUsers(source, query).length, 1);
   }
   assert.equal(logic.selectUsers(source, "missing").length, 0);
+  assert.equal(logic.selectUsers([{ username: "quota-only", filesystemQuota: quotaReport([quota("home", 10)]) }], "/home/user").length, 1);
 });
 
 test("directory sorting is allocated-size first and leaves source order untouched", () => {
@@ -139,6 +218,13 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(app, /activeDashboardTab !== "storage" \|\| document\.hidden/);
   assert.match(app, /window\.setInterval\(fetchStorage, 60000\)/);
   assert.match(app, /!user\.storage \? "Awaiting scan" : totals\.knownRoots === 0 \? "Scan unavailable"/);
+  assert.match(app, /storageMetric\("Home ZFS used", storageLogic\.quotaMeasurement\(homeQuota, "usedBytes"\)\)/);
+  assert.match(app, /storageLogic\.quotaUnlimited\(homeQuota\) \? "Filesystem free" : "Home free"/);
+  assert.match(app, /Largest measured directory/);
+  assert.match(app, /storageLogic\.scanLimitText\(root\)/);
+  assert.doesNotMatch(app, /storageMetric\("(?:Allocated total|Apparent total)"/);
+  assert.match(html, /Partial scans are lower bounds, not quota totals/);
+  assert.match(html, /Filesystem free is shared capacity, never added across accounts/);
   assert.match(app, /if \(storageStatus\) renderStorage\(\);\s+storageRequestPending = true/);
   assert.doesNotMatch(app, /innerHTML|\/api\/v1\/storage\/(?:scan|delete|browse)/);
 });

@@ -1,0 +1,104 @@
+package model
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const FilesystemQuotaSchemaVersion = 1
+
+// FilesystemQuotaSnapshot is trusted filesystem accounting, collected from
+// ZFS properties by a separate privileged service. It is not a directory sum.
+type FilesystemQuotaSnapshot struct {
+	SchemaVersion int                   `json:"schemaVersion"`
+	Username      string                `json:"username"`
+	ObservedAt    time.Time             `json:"observedAt"`
+	Roots         []FilesystemQuotaRoot `json:"roots"`
+}
+
+type FilesystemQuotaRoot struct {
+	Label                    string `json:"label"`
+	Path                     string `json:"path"`
+	State                    string `json:"state"`
+	Dataset                  string `json:"dataset"`
+	Scope                    string `json:"scope"`
+	UsedBytes                *int64 `json:"usedBytes"`
+	QuotaBytes               *int64 `json:"quotaBytes"`
+	AvailableBytes           *int64 `json:"availableBytes"`
+	FilesystemAvailableBytes *int64 `json:"filesystemAvailableBytes"`
+	QuotaKind                string `json:"quotaKind"`
+}
+
+var zfsDatasetPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]*(/[A-Za-z0-9_][A-Za-z0-9_.:-]*)*$`)
+
+// ValidZFSDataset accepts only filesystem dataset names, never snapshots,
+// command switches, property expressions, or values needing shell quoting.
+func ValidZFSDataset(dataset string) bool {
+	return len(dataset) <= 256 && zfsDatasetPattern.MatchString(dataset) && !strings.Contains(dataset, "//")
+}
+
+func (s FilesystemQuotaSnapshot) Validate() error {
+	if s.SchemaVersion != FilesystemQuotaSchemaVersion || !storageUsernamePattern.MatchString(s.Username) {
+		return errors.New("invalid filesystem quota schema or username")
+	}
+	if s.ObservedAt.IsZero() || s.ObservedAt.Year() < 2000 || s.ObservedAt.Year() > 3000 {
+		return errors.New("invalid filesystem quota observation time")
+	}
+	if len(s.Roots) == 0 || len(s.Roots) > MaxStorageRoots {
+		return errors.New("invalid filesystem quota roots")
+	}
+	labels := make(map[string]bool, len(s.Roots))
+	for _, root := range s.Roots {
+		expectedScope := "dataset"
+		expectedPath := "/home/" + s.Username
+		if root.Label == "shared" {
+			expectedScope = "user"
+			expectedPath = "/shared/" + s.Username
+		} else if root.Label != "home" {
+			return errors.New("unknown filesystem quota root")
+		}
+		if labels[root.Label] || root.Path != expectedPath || root.Scope != expectedScope || !ValidZFSDataset(root.Dataset) {
+			return errors.New("invalid or cross-user filesystem quota root")
+		}
+		if root.Label == "home" && !strings.HasSuffix(root.Dataset, "/"+s.Username) {
+			return errors.New("cross-user filesystem quota dataset")
+		}
+		labels[root.Label] = true
+		for _, number := range []*int64{root.UsedBytes, root.QuotaBytes, root.AvailableBytes, root.FilesystemAvailableBytes} {
+			if number != nil && !storageNumbersValid(*number) {
+				return errors.New("invalid filesystem quota number")
+			}
+		}
+		if root.State == "unavailable" {
+			if root.UsedBytes != nil || root.QuotaBytes != nil || root.AvailableBytes != nil || root.FilesystemAvailableBytes != nil || root.QuotaKind != "none" {
+				return errors.New("unavailable filesystem quota contains observations")
+			}
+			continue
+		}
+		if root.State != "ok" || root.UsedBytes == nil || root.AvailableBytes == nil || root.FilesystemAvailableBytes == nil {
+			return errors.New("invalid filesystem quota state")
+		}
+		switch root.QuotaKind {
+		case "none":
+			if root.QuotaBytes != nil {
+				return errors.New("unlimited filesystem quota has a limit")
+			}
+		case "refquota", "quota":
+			if root.Scope != "dataset" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
+				return errors.New("invalid dataset quota limit")
+			}
+		case "userquota":
+			if root.Scope != "user" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
+				return errors.New("invalid user quota limit")
+			}
+		default:
+			return errors.New("unknown filesystem quota kind")
+		}
+		if *root.AvailableBytes > *root.FilesystemAvailableBytes {
+			return errors.New("filesystem quota availability exceeds filesystem availability")
+		}
+	}
+	return nil
+}

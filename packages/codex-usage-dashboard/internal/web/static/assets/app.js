@@ -1581,6 +1581,63 @@ function storageMetric(label, value, partial = false) {
   return metric;
 }
 
+function storageTextMetric(label, text) {
+  const metric = node("span", "storage-metric");
+  const amount = node("span", "storage-amount", text);
+  if (text === "Unknown") amount.classList.add("unavailable-value");
+  metric.append(node("span", "storage-metric-label", label), amount);
+  return metric;
+}
+
+function storageObserved(observedAt, missingText) {
+  const observed = validDate(observedAt);
+  if (!observed || observed.getUTCFullYear() <= 1) return node("span", "storage-observed", missingText);
+  const time = timeNode("storage-observed", observed, relativeTime(observed.toISOString()));
+  time.dataset.relativeTime = observed.toISOString();
+  return time;
+}
+
+function renderFilesystemQuota(user, label) {
+  const root = storageLogic.quotaRoot(user, label);
+  const shared = label === "shared";
+  const wrapper = node("section", "storage-quota-root");
+  wrapper.append(node("h4", "storage-quota-label", shared ? "Shared · user-owned space" : "Home · ZFS dataset"));
+  wrapper.append(node("code", "storage-root-path", root && root.path || `/${shared ? "shared" : "home"}/${user.username}`));
+  const metrics = node("div", "storage-quota-metrics");
+  metrics.append(storageMetric(shared ? "User-owned used" : "ZFS used", storageLogic.quotaMeasurement(root, "usedBytes")),
+    storageTextMetric(shared ? "User quota" : "Home quota", storageLogic.quotaLimitText(root)),
+    storageMetric(storageLogic.quotaUnlimited(root) ? "Filesystem free" : "Available", storageLogic.quotaFree(root)));
+  wrapper.append(metrics);
+  if (root && root.state === "ok") {
+    const quota = storageLogic.quotaMeasurement(root, "quotaBytes");
+    if (quota !== null) wrapper.append(storageBar(storageLogic.quotaMeasurement(root, "usedBytes"), quota));
+    const scope = shared
+      ? "Counts files owned by this Linux user across the shared dataset, not just the directory below."
+      : "Authoritative filesystem accounting, independent of the directory scan below.";
+    wrapper.append(node("p", "storage-quota-copy", scope));
+    if (storageLogic.quotaUnlimited(root)) {
+      wrapper.append(node("p", "storage-quota-copy", "No account quota is set. Filesystem free is shared capacity, not space reserved for this user."));
+    }
+    if (typeof root.dataset === "string" && root.dataset) {
+      wrapper.append(node("p", "storage-quota-dataset", `Dataset: ${root.dataset}${root.quotaKind && root.quotaKind !== "none" ? ` · ${root.quotaKind}` : ""}`));
+    }
+  } else {
+    wrapper.append(node("p", "storage-quota-copy", "Filesystem accounting is unavailable. Usage, quota and free space are unknown, not zero or unlimited."));
+  }
+  return wrapper;
+}
+
+function renderStorageScanFreshness(user, totals) {
+  const stale = storageLogic.isStale(user);
+  const freshness = node("span", "storage-freshness storage-scan-freshness");
+  let badgeText = !user.storage ? "Awaiting scan" : totals.knownRoots === 0 ? "Scan unavailable"
+    : totals.partial ? "Partial scan" : "Complete scan";
+  if (stale && totals.knownRoots > 0) badgeText = "Stale scan";
+  freshness.append(node("span", `status-pill${stale || totals.partial ? " warning" : ""}`, badgeText),
+    storageObserved(user.storage && user.storage.observedAt, "No scan saved"));
+  return freshness;
+}
+
 function storageBar(value, total) {
   const bar = node("span", "storage-bar");
   bar.setAttribute("aria-hidden", "true");
@@ -1633,7 +1690,9 @@ function renderStorageRoot(user, root) {
   summary.append(identity, storageMetric("Allocated", allocated, partial), storageMetric("Apparent", apparent, partial));
   wrapper.append(summary);
   const content = node("div", "storage-root-content");
+  const limitReason = storageLogic.scanLimitText(root);
   if (allocated === null && apparent === null) {
+    if (limitReason) content.append(node("p", "storage-root-meta", limitReason));
     content.append(node("p", "storage-empty", "This directory could not be measured. Its size is unknown, not zero."));
   } else {
     const entries = storageLogic.bytes(root.entries);
@@ -1642,6 +1701,7 @@ function renderStorageRoot(user, root) {
     if (entries !== null) scanCopy.push(`${entries.toLocaleString()} entries measured`);
     if (skipped !== null && skipped > 0) scanCopy.push(`${skipped.toLocaleString()} entries skipped`);
     if (partial) scanCopy.push("Partial scan: sizes are lower bounds");
+    if (limitReason) scanCopy.push(limitReason);
     if (scanCopy.length) content.append(node("p", "storage-root-meta", scanCopy.join(" · ")));
     const children = storageLogic.directories(root);
     if (children.length) {
@@ -1657,7 +1717,9 @@ function renderStorageRoot(user, root) {
 
 function renderStorageUser(user) {
   const totals = storageLogic.userTotals(user);
-  const stale = storageLogic.isStale(user);
+  const homeQuota = storageLogic.quotaRoot(user, "home");
+  const quotaKnown = storageLogic.quotaMeasurement(homeQuota, "usedBytes") !== null;
+  const quotaStale = storageLogic.quotaIsStale(user);
   const wrapper = storageDisclosure(storageKey(user.username, "user"), "storage-user");
   const summary = node("summary", "storage-user-summary");
   const identity = node("span", "storage-user-identity");
@@ -1666,32 +1728,31 @@ function renderStorageUser(user) {
   identity.append(node("span", "storage-account", email || "No current OpenAI account reported"));
   const biggest = storageLogic.largestDirectory(user);
   if (biggest) {
-    identity.append(node("span", "storage-biggest", `Largest directory: ${biggest.root.label}/${biggest.entry.path} · ${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
+    const label = totals.partial ? "Largest measured directory" : "Largest directory";
+    const lowerBound = totals.partial;
+    identity.append(node("span", "storage-biggest", `${label}: ${biggest.root.label}/${biggest.entry.path} · ${lowerBound ? "≥ " : ""}${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
   }
-  const freshness = node("span", "storage-freshness");
-  let badgeText = !user.storage ? "Awaiting scan" : totals.knownRoots === 0 ? "Scan unavailable"
-    : totals.partial ? "Partial scan" : "Complete scan";
-  if (stale && totals.knownRoots > 0) badgeText = "Stale scan";
-  const badge = node("span", `status-pill${stale || totals.partial ? " warning" : ""}`, badgeText);
-  freshness.append(badge);
-  const observed = validDate(user.storage && user.storage.observedAt);
-  if (observed && observed.getUTCFullYear() > 1) {
-    const time = timeNode("storage-observed", observed, relativeTime(observed.toISOString()));
-    time.dataset.relativeTime = observed.toISOString();
-    freshness.append(time);
-  } else {
-    freshness.append(node("span", "storage-observed", "No scan saved"));
-  }
-  summary.append(identity, storageMetric("Allocated total", totals.allocatedBytes, totals.partial),
-    storageMetric("Apparent total", totals.apparentBytes, totals.partial), freshness);
+  const freshness = node("span", "storage-freshness storage-quota-freshness");
+  const badgeText = !user.filesystemQuota ? "Awaiting quota" : !quotaKnown ? "Quota unavailable" : quotaStale ? "Stale quota" : "ZFS accounting";
+  freshness.append(node("span", `status-pill${quotaStale || !quotaKnown ? " warning" : ""}`, badgeText),
+    storageObserved(user.filesystemQuota && user.filesystemQuota.observedAt, "No quota report"));
+  summary.append(identity, storageMetric("Home ZFS used", storageLogic.quotaMeasurement(homeQuota, "usedBytes")),
+    storageTextMetric("Home quota", storageLogic.quotaLimitText(homeQuota)),
+    storageMetric(storageLogic.quotaUnlimited(homeQuota) ? "Filesystem free" : "Home free", storageLogic.quotaFree(homeQuota)), freshness);
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
   if (user.role === "anchor") content.append(node("p", "storage-root-meta", "Tracker-only account"));
+  const quotaRoots = node("div", "storage-quota-roots");
+  quotaRoots.append(renderFilesystemQuota(user, "home"), renderFilesystemQuota(user, "shared"));
+  content.append(quotaRoots);
+  const scanHeading = node("div", "storage-breakdown-heading");
+  scanHeading.append(node("h3", "storage-breakdown-title", "Directory breakdown · estimates"), renderStorageScanFreshness(user, totals));
+  content.append(scanHeading);
   const roots = storageLogic.roots(user);
   if (roots.length) {
     roots.forEach((root) => content.append(renderStorageRoot(user, root)));
     if (!roots.some((root) => root.label === "home") || !roots.some((root) => root.label === "shared")) {
-      content.append(node("p", "storage-root-meta", "A configured root is missing from this snapshot; the total is a lower bound."));
+      content.append(node("p", "storage-root-meta", "A configured directory is missing from this snapshot; its size is unknown."));
     }
   } else {
     content.append(node("p", "storage-empty", "No storage snapshot has been saved for this user yet. Background scans run independently of this page."));
@@ -1715,7 +1776,7 @@ function renderStorage() {
     ? "No users match this username, account or directory." : "No users are configured for storage reporting."));
   storageUsersRoot.replaceChildren(fragment);
   const total = storageLogic.selectUsers(storageStatus.users, "").length;
-  storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest first`;
+  storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest home ZFS usage first`;
   storageDemoBanner.hidden = !storageStatus.demo;
   if (focusedKey) {
     const target = Array.from(storageUsersRoot.querySelectorAll("details[data-storage-key]"))
@@ -1742,10 +1803,10 @@ async function fetchStorage() {
     if (!storageLogic.validSnapshot(snapshot)) throw new Error("invalid storage snapshot");
     if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
     renderStorage();
-    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · scans refresh in the background`;
+    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ZFS accounting and scans refresh independently`;
   } catch {
     storageRequestStatus.textContent = storageStatus
-      ? "Snapshot refresh unavailable. Previously loaded scans are still shown."
+      ? "Snapshot refresh unavailable. Previously loaded accounting and scans are still shown."
       : "Storage snapshot unavailable. Try refreshing in a moment.";
     if (!storageStatus) storageUsersRoot.replaceChildren(node("p", "storage-empty", "No cached storage information is available yet. Sizes are unknown, not zero."));
   } finally {

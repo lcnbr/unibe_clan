@@ -38,6 +38,7 @@ type StorageRoot struct {
 	Entries        int64              `json:"entries"`
 	SkippedEntries int64              `json:"skippedEntries"`
 	Complete       bool               `json:"complete"`
+	ScanLimit      string             `json:"scanLimit,omitempty"`
 	Directories    []StorageDirectory `json:"directories"`
 }
 
@@ -80,6 +81,12 @@ func (s StorageSnapshot) Validate() error {
 		labels[root.Label] = true
 		if !storageNumbersValid(root.AllocatedBytes, root.ApparentBytes, root.Entries, root.SkippedEntries) {
 			return errors.New("invalid storage totals")
+		}
+		if root.ScanLimit != "" && root.ScanLimit != "entry_limit" && root.ScanLimit != "time_limit" && root.ScanLimit != "cancelled" {
+			return errors.New("invalid storage scan limit")
+		}
+		if root.ScanLimit != "" && root.State == "ok" {
+			return errors.New("complete storage root has a scan limit")
 		}
 		switch root.State {
 		case "ok":

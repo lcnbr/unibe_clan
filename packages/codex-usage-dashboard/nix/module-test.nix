@@ -218,6 +218,7 @@ let
           package = fakeDashboard;
           users = usernames;
           inherit expectedAnchors;
+          storage.zfs.enable = true;
           codexVersionTargets = extraCodexVersionTargets;
           allowedHosts = [ "itphlies.tailb3264.ts.net" ];
           publicAccess = {
@@ -228,10 +229,16 @@ let
         };
         services.tailscale.package = fakeTailscale;
 
-        users.users = lib.genAttrs usernames (user: {
-          isNormalUser = true;
-          home = "/home/${user}";
-        });
+        users.users = lib.listToAttrs (
+          lib.imap0 (
+            index: user:
+            lib.nameValuePair user {
+              isNormalUser = true;
+              uid = 1000 + index;
+              home = "/home/${user}";
+            }
+          ) usernames
+        );
       })
     ];
   };
@@ -286,10 +293,13 @@ let
   collector = user: cfg.systemd.services."codex-usage-collector-${user}";
   storageCollector = user: cfg.systemd.services."codex-storage-collector-${user}";
   storageTimer = user: cfg.systemd.timers."codex-storage-collector-${user}";
+  filesystemQuotaCollector = cfg.systemd.services.codex-filesystem-quota-collector;
+  filesystemQuotaTimer = cfg.systemd.timers.codex-filesystem-quota-collector;
   codexPackagePath = builtins.unsafeDiscardStringContext (
     toString cfg.services.codexUsageDashboard.codexPackage
   );
   dashboardPackagePath = builtins.unsafeDiscardStringContext (toString fakeDashboard);
+  zfsPackagePath = builtins.unsafeDiscardStringContext (toString pkgs.zfs);
   expectedCodexVersionTargets = extraCodexVersionTargets // {
     "${codexPackagePath}/bin/.codex-wrapped" = "0.149.0";
     "${codexPackagePath}/bin/codex" = "0.149.0";
@@ -323,6 +333,12 @@ let
       interval ? "15min",
       home ? "/home/validation-user",
       normal ? true,
+      uid ? null,
+      zfsEnable ? false,
+      zfsSocket ? "/run/codex-usage-dashboard/filesystem-quota.sock",
+      zfsInterval ? "1min",
+      homeDatasetPrefix ? "zroot/local/home",
+      sharedDataset ? "zroot/local/shared",
     }:
     lib.nixosSystem {
       inherit system;
@@ -335,13 +351,21 @@ let
             package = fakeDashboard;
             users = [ "validation-user" ];
             tailscale.enable = false;
-            storage = { inherit enable socket interval; };
+            storage = {
+              inherit enable socket interval;
+              zfs = {
+                enable = zfsEnable;
+                socket = zfsSocket;
+                interval = zfsInterval;
+                inherit homeDatasetPrefix sharedDataset;
+              };
+            };
           };
           users.users.validation-user = {
             isNormalUser = normal;
             isSystemUser = !normal;
             group = "users";
-            inherit home;
+            inherit home uid;
           };
         })
       ];
@@ -362,6 +386,113 @@ let
     {
       assertion = generatedUnitNames == expectedUnitNames;
       message = "the dashboard and 23 explicit collector units must be generated";
+    }
+    {
+      assertion =
+        builtins.attrNames (
+          lib.filterAttrs (name: _: lib.hasPrefix "codex-filesystem-quota-" name) cfg.systemd.services
+        ) == [ "codex-filesystem-quota-collector" ]
+        &&
+          builtins.attrNames (
+            lib.filterAttrs (name: _: lib.hasPrefix "codex-filesystem-quota-" name) cfg.systemd.timers
+          ) == [ "codex-filesystem-quota-collector" ];
+      message = "ZFS metadata collection must use only one root oneshot and timer, not one privileged scanner per user";
+    }
+    {
+      assertion =
+        filesystemQuotaCollector.serviceConfig.Type == "oneshot"
+        && filesystemQuotaCollector.serviceConfig.User == "root"
+        && filesystemQuotaCollector.serviceConfig.SupplementaryGroups == [ "codex-usage-dashboard" ]
+        && filesystemQuotaCollector.serviceConfig.ProtectHome == true
+        && filesystemQuotaCollector.serviceConfig.ProtectSystem == "strict"
+        &&
+          filesystemQuotaCollector.serviceConfig.InaccessiblePaths == [
+            "-/shared"
+            "-/common"
+          ]
+        && filesystemQuotaCollector.serviceConfig.NoNewPrivileges == true
+        && filesystemQuotaCollector.serviceConfig.CapabilityBoundingSet == [ "CAP_SETUID" ]
+        && filesystemQuotaCollector.serviceConfig.AmbientCapabilities == [ "CAP_SETUID" ]
+        && filesystemQuotaCollector.serviceConfig.PrivateDevices == false
+        && filesystemQuotaCollector.serviceConfig.DevicePolicy == "closed"
+        && filesystemQuotaCollector.serviceConfig.DeviceAllow == [ "/dev/zfs rw" ]
+        && filesystemQuotaCollector.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+        && filesystemQuotaCollector.serviceConfig.IPAddressDeny == "any"
+        && filesystemQuotaCollector.serviceConfig.Nice == 19
+        && filesystemQuotaCollector.serviceConfig.CPUQuota == "20%"
+        && filesystemQuotaCollector.serviceConfig.MemoryMax == "128M"
+        && filesystemQuotaCollector.serviceConfig.TimeoutStartSec == "45s"
+        && filesystemQuotaCollector.serviceConfig.UMask == "0077"
+        && !(filesystemQuotaCollector.serviceConfig ? BindPaths)
+        && !(filesystemQuotaCollector.serviceConfig ? BindReadOnlyPaths)
+        && !(filesystemQuotaCollector.environment ? CODEX_HOME)
+        && !(lib.hasInfix "--auth-file" filesystemQuotaCollector.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--codex-bin" filesystemQuotaCollector.serviceConfig.ExecStart)
+        && lib.hasInfix "filesystem-quota-collector --socket /run/codex-usage-dashboard/filesystem-quota.sock --zfs-bin ${zfsPackagePath}/bin/zfs --home-dataset-prefix zroot/local/home --shared-dataset zroot/local/shared" filesystemQuotaCollector.serviceConfig.ExecStart
+        && builtins.all (
+          user:
+          lib.hasInfix (lib.escapeShellArgs [
+            "--user"
+            "${user}=${toString cfg.users.users.${user}.uid}"
+          ]) filesystemQuotaCollector.serviceConfig.ExecStart
+        ) usernames
+        && filesystemQuotaTimer.wantedBy == [ "timers.target" ]
+        && filesystemQuotaTimer.timerConfig.OnUnitInactiveSec == "1min"
+        && filesystemQuotaTimer.timerConfig.Unit == "codex-filesystem-quota-collector.service"
+        && lib.hasInfix "--filesystem-quota-socket /run/codex-usage-dashboard/filesystem-quota.sock" dashboard.serviceConfig.ExecStart
+        && !(lib.hasInfix "--zfs-bin" dashboard.serviceConfig.ExecStart)
+        && dashboard.serviceConfig.User != "root";
+      message = "ZFS metadata must isolate the root publisher, allow only configured query UID drops, and keep dashboard unprivileged";
+    }
+    {
+      assertion =
+        !(lib.hasAttr "codex-filesystem-quota-collector"
+          (storageValidationMachine { }).config.systemd.services
+        )
+        && !(lib.hasAttr "codex-filesystem-quota-collector"
+          (storageValidationMachine { }).config.systemd.timers
+        );
+      message = "generic non-ZFS configurations must not enable privileged filesystem quota collection by default";
+    }
+    {
+      assertion = builtins.all (settings: failedStorageAssertionMessages settings != [ ]) [
+        { zfsEnable = true; }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          enable = false;
+        }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          normal = false;
+        }
+        { zfsSocket = "/tmp/quota.sock"; }
+        { zfsSocket = "/run/codex-usage-dashboard/ingest.sock"; }
+        { zfsSocket = "/run/codex-usage-dashboard/activity.sock"; }
+        { zfsSocket = "/run/codex-usage-dashboard/storage.sock"; }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          zfsInterval = "";
+        }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          homeDatasetPrefix = "zroot";
+        }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          homeDatasetPrefix = "zroot/../home";
+        }
+        {
+          zfsEnable = true;
+          uid = 1000;
+          sharedDataset = "zroot/shared@snapshot";
+        }
+      ];
+      message = "ZFS mode must reject unsafe or missing sockets, datasets, normal-user UIDs, and intervals";
     }
     {
       assertion =

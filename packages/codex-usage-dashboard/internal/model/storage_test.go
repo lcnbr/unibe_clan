@@ -26,6 +26,8 @@ func TestStorageSnapshotValidation(t *testing.T) {
 		"unsafe-integer":      func(s *StorageSnapshot) { s.Roots[0].ApparentBytes = MaxStorageBytes + 1 },
 		"partial-complete":    func(s *StorageSnapshot) { s.Roots[0].State = "partial" },
 		"ok-skipped":          func(s *StorageSnapshot) { s.Roots[0].SkippedEntries = 1 },
+		"unknown-scan-limit":  func(s *StorageSnapshot) { s.Roots[0].ScanLimit = "invented" },
+		"complete-limit":      func(s *StorageSnapshot) { s.Roots[0].ScanLimit = "entry_limit" },
 		"unavailable-data":    func(s *StorageSnapshot) { s.Roots[0].State = "unavailable"; s.Roots[0].Complete = false },
 		"traversal":           func(s *StorageSnapshot) { s.Roots[0].Directories[0].Name = ".." },
 		"absolute-path":       func(s *StorageSnapshot) { s.Roots[0].Directories[0].Path = "/.codex" },
@@ -54,6 +56,18 @@ func TestStorageSnapshotValidation(t *testing.T) {
 		fixture.Roots[0] = StorageRoot{Label: "shared", Path: "/shared/codex-1", State: state, SkippedEntries: 1, Directories: []StorageDirectory{}}
 		if err := fixture.Validate(); err != nil {
 			t.Fatalf("valid %s: %v", state, err)
+		}
+	}
+}
+
+func TestStorageScanLimitReasons(t *testing.T) {
+	for _, reason := range []string{"entry_limit", "time_limit", "cancelled"} {
+		fixture := storageFixture()
+		fixture.Roots[0].State = "partial"
+		fixture.Roots[0].Complete = false
+		fixture.Roots[0].ScanLimit = reason
+		if err := fixture.Validate(); err != nil {
+			t.Fatalf("valid scan limit %s: %v", reason, err)
 		}
 	}
 }

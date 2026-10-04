@@ -186,6 +186,8 @@ let
       cfg.socket
       "--storage-socket"
       cfg.storage.socket
+      "--filesystem-quota-socket"
+      cfg.storage.zfs.socket
       "--activity-socket"
       cfg.activitySocket
       "--activity-socket-group"
@@ -264,6 +266,25 @@ let
       "--max-entries"
       "250000"
     ];
+
+  filesystemQuotaCollectorCommand = escapeShellArgs (
+    [
+      dashboardBin
+      "filesystem-quota-collector"
+      "--socket"
+      cfg.storage.zfs.socket
+      "--zfs-bin"
+      "${pkgs.zfs}/bin/zfs"
+      "--home-dataset-prefix"
+      cfg.storage.zfs.homeDatasetPrefix
+      "--shared-dataset"
+      cfg.storage.zfs.sharedDataset
+    ]
+    ++ concatMap (user: [
+      "--user"
+      "${user}=${toString config.users.users.${user}.uid}"
+    ]) storageUsers
+  );
 
   commonHardening = {
     CapabilityBoundingSet = "";
@@ -440,6 +461,29 @@ in
         default = "15min";
         description = "systemd timer interval between bounded account storage scans.";
       };
+      zfs = {
+        enable = mkEnableOption "authoritative read-only ZFS usage and quota metadata";
+        socket = mkOption {
+          type = types.str;
+          default = "${runtimePath}/filesystem-quota.sock";
+          description = "Dedicated root-peer-only filesystem quota ingest socket.";
+        };
+        homeDatasetPrefix = mkOption {
+          type = types.str;
+          default = "zroot/local/home";
+          description = "ZFS dataset prefix containing the configured per-user home datasets.";
+        };
+        sharedDataset = mkOption {
+          type = types.str;
+          default = "zroot/local/shared";
+          description = "ZFS dataset providing per-UID accounting for shared storage.";
+        };
+        interval = mkOption {
+          type = types.str;
+          default = "1min";
+          description = "Refresh interval for inexpensive ZFS metadata queries; this never walks directories.";
+        };
+      };
     };
 
     activitySocket = mkOption {
@@ -589,6 +633,56 @@ in
         {
           assertion = !cfg.storage.enable || cfg.storage.interval != "";
           message = "services.codexUsageDashboard.storage.interval must not be empty";
+        }
+        {
+          assertion = builtins.dirOf cfg.storage.zfs.socket == runtimePath;
+          message = "services.codexUsageDashboard.storage.zfs.socket must be inside ${runtimePath}";
+        }
+        {
+          assertion =
+            !(builtins.elem cfg.storage.zfs.socket [
+              cfg.socket
+              cfg.activitySocket
+              cfg.storage.socket
+            ]);
+          message = "services.codexUsageDashboard.storage.zfs.socket and other ingest sockets must differ";
+        }
+        {
+          assertion = !cfg.storage.zfs.enable || (cfg.storage.enable && storageUsers != [ ]);
+          message = "services.codexUsageDashboard.storage.zfs requires storage collection and normal users";
+        }
+        {
+          assertion =
+            !cfg.storage.zfs.enable
+            || builtins.all (
+              user: config.users.users.${user}.uid != null && config.users.users.${user}.uid > 0
+            ) storageUsers;
+          message = "services.codexUsageDashboard.storage.zfs requires explicit nonzero normal-user UIDs";
+        }
+        {
+          assertion =
+            !cfg.storage.zfs.enable
+            || length (unique (map (user: config.users.users.${user}.uid) storageUsers)) == length storageUsers;
+          message = "services.codexUsageDashboard.storage.zfs requires distinct normal-user UIDs";
+        }
+        {
+          assertion = !cfg.storage.zfs.enable || cfg.storage.zfs.interval != "";
+          message = "services.codexUsageDashboard.storage.zfs.interval must not be empty";
+        }
+        {
+          assertion =
+            !cfg.storage.zfs.enable
+            ||
+              builtins.all
+                (
+                  dataset:
+                  builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(/[A-Za-z0-9_][A-Za-z0-9_.:-]*)+" dataset != null
+                )
+                [
+                  cfg.storage.zfs.homeDatasetPrefix
+                  cfg.storage.zfs.sharedDataset
+                ];
+          message = "services.codexUsageDashboard.storage.zfs requires clean pool/dataset names";
         }
         {
           assertion =
@@ -746,11 +840,63 @@ in
       // builtins.listToAttrs (map collectorService cfg.users)
       // lib.optionalAttrs cfg.storage.enable (
         builtins.listToAttrs (map storageCollectorService storageUsers)
-      );
+      )
+      // lib.optionalAttrs cfg.storage.zfs.enable {
+        codex-filesystem-quota-collector = {
+          description = "Read-only authoritative ZFS account quota metadata collector";
+          after = [ "codex-usage-dashboard.service" ] ++ cfg.homePreparationRequires;
+          requires = [ "codex-usage-dashboard.service" ];
+          partOf = [ "codex-usage-dashboard.service" ];
+          serviceConfig = commonHardening // {
+            Type = "oneshot";
+            ExecStart = filesystemQuotaCollectorCommand;
+            User = "root";
+            SupplementaryGroups = [ ingestGroup ];
+            UMask = "0077";
+            ProtectHome = true;
+            InaccessiblePaths = [
+              "-/shared"
+              "-/common"
+            ];
+            # Metadata get ioctls require the real ZFS character device. The
+            # ZFS utility opens it read/write even for read-only queries.
+            PrivateDevices = false;
+            DeviceAllow = [ "/dev/zfs rw" ];
+            # Group traversal permits transport access without DAC override;
+            # SO_PEERCRED authorizes only UID 0 before accepting any payload.
+            # Shared per-UID properties are readable by that UID without
+            # CAP_SYS_ADMIN. Drop only the child query to the configured UID;
+            # keep publication as root and never grant ZFS admin powers.
+            CapabilityBoundingSet = [ "CAP_SETUID" ];
+            AmbientCapabilities = [ "CAP_SETUID" ];
+            RestrictAddressFamilies = [ "AF_UNIX" ];
+            IPAddressDeny = "any";
+            Nice = 19;
+            IOSchedulingClass = "idle";
+            CPUQuota = "20%";
+            MemoryMax = "128M";
+            TimeoutStartSec = "45s";
+          };
+        };
+      };
 
-      systemd.timers = lib.optionalAttrs cfg.storage.enable (
-        builtins.listToAttrs (lib.imap0 storageCollectorTimer storageUsers)
-      );
+      systemd.timers =
+        lib.optionalAttrs cfg.storage.enable (
+          builtins.listToAttrs (lib.imap0 storageCollectorTimer storageUsers)
+        )
+        // lib.optionalAttrs cfg.storage.zfs.enable {
+          codex-filesystem-quota-collector = {
+            description = "Periodically refresh authoritative ZFS account quota metadata";
+            wantedBy = [ "timers.target" ];
+            partOf = [ "codex-usage-dashboard.service" ];
+            timerConfig = {
+              OnActiveSec = "5s";
+              OnUnitInactiveSec = cfg.storage.zfs.interval;
+              AccuracySec = "5s";
+              Unit = "codex-filesystem-quota-collector.service";
+            };
+          };
+        };
     }
 
     (mkIf cfg.tailscale.enable {

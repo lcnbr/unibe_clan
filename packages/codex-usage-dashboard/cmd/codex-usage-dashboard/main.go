@@ -23,6 +23,7 @@ import (
 	"codex-usage-dashboard/internal/collector"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/hub"
+	"codex-usage-dashboard/internal/quota"
 	"codex-usage-dashboard/internal/storage"
 	"codex-usage-dashboard/internal/web"
 )
@@ -58,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runCollector(ctx, args[1:], stderr)
 	case "storage-collector":
 		return runStorageCollector(ctx, args[1:], stderr)
+	case "filesystem-quota-collector":
+		return runFilesystemQuotaCollector(ctx, args[1:], stderr)
 	case "hook-report":
 		return runHookReport(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "version", "--version", "-version":
@@ -77,6 +80,7 @@ func printUsage(writer io.Writer) {
   codex-usage-dashboard serve [options]
   codex-usage-dashboard collector [options]
   codex-usage-dashboard storage-collector [options]
+  codex-usage-dashboard filesystem-quota-collector [options]
   codex-usage-dashboard hook-report --socket PATH
   codex-usage-dashboard version
 
@@ -192,6 +196,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	listenAddress := flags.String("listen", "127.0.0.1:8787", "literal loopback HTTP address")
 	socketPath := flags.String("socket", "/run/codex-usage-dashboard/ingest.sock", "collector ingest Unix socket")
 	storageSocketPath := flags.String("storage-socket", "/run/codex-usage-dashboard/storage.sock", "storage collector ingest Unix socket")
+	filesystemQuotaSocketPath := flags.String("filesystem-quota-socket", "/run/codex-usage-dashboard/filesystem-quota.sock", "root-only filesystem quota ingest Unix socket")
 	activitySocketPath := flags.String("activity-socket", "/run/codex-usage-dashboard/activity.sock", "managed hook activity Unix socket")
 	activitySocketGroup := flags.String("activity-socket-group", "", "group owning the managed hook activity socket")
 	activityLease := flags.Duration("activity-lease", 30*time.Minute, "active-turn expiry without a hook event")
@@ -242,6 +247,14 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if filepath.Clean(*storageSocketPath) == filepath.Clean(*socketPath) || filepath.Clean(*storageSocketPath) == filepath.Clean(*activitySocketPath) {
 		return errors.New("storage, activity and ingest sockets must use different paths")
+	}
+	if *filesystemQuotaSocketPath == "" || !filepath.IsAbs(*filesystemQuotaSocketPath) || filepath.Clean(*filesystemQuotaSocketPath) != *filesystemQuotaSocketPath {
+		return errors.New("filesystem quota socket must be a clean absolute path")
+	}
+	for _, otherSocketPath := range []string{*socketPath, *storageSocketPath, *activitySocketPath} {
+		if *filesystemQuotaSocketPath == filepath.Clean(otherSocketPath) {
+			return errors.New("filesystem quota and other ingest sockets must use different paths")
+		}
 	}
 	if *activityLease <= 0 || *activityLease > 24*time.Hour {
 		return errors.New("activity-lease must be greater than zero and no more than 24 hours")
@@ -345,13 +358,22 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		ReadTimeout:    5 * time.Second,
 		MaxConnections: max(8, len(identities)*2),
 	}
+	filesystemQuotaIngest := &hub.IngestServer{
+		Hub:             state,
+		SocketPath:      *filesystemQuotaSocketPath,
+		FilesystemQuota: true,
+		MaxPayload:      64 << 10,
+		ReadTimeout:     5 * time.Second,
+		MaxConnections:  2,
+	}
 
 	serviceCtx, cancelServices := context.WithCancel(ctx)
 	defer cancelServices()
-	errC := make(chan error, 4)
+	errC := make(chan error, 5)
 	go func() { errC <- ingest.Serve(serviceCtx) }()
 	go func() { errC <- activityIngest.Serve(serviceCtx) }()
 	go func() { errC <- storageIngest.Serve(serviceCtx) }()
+	go func() { errC <- filesystemQuotaIngest.Serve(serviceCtx) }()
 	go func() {
 		err := httpServer.Serve(listener)
 		if errors.Is(err, http.ErrServerClosed) {
@@ -376,7 +398,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	_ = httpServer.Close()
-	for completed < 4 {
+	for completed < 5 {
 		select {
 		case <-errC:
 			completed++
@@ -394,8 +416,8 @@ func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) e
 	socketPath := flags.String("socket", "/run/codex-usage-dashboard/storage.sock", "dashboard storage ingest Unix socket")
 	homePath := flags.String("home-path", "", "account home directory")
 	sharedPath := flags.String("shared-path", "", "account shared directory")
-	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "maximum time spent walking filesystem metadata")
-	maxEntries := flags.Int("max-entries", 250000, "maximum metadata entries inspected per scan")
+	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "total metadata walk time, divided equally between roots")
+	maxEntries := flags.Int("max-entries", 250000, "maximum metadata entries inspected per root")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -429,6 +451,80 @@ func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) e
 		Roots:       []storage.RootConfig{{Label: "home", Path: *homePath}, {Label: "shared", Path: *sharedPath}},
 		ScanTimeout: *scanTimeout,
 		MaxEntries:  *maxEntries,
+	})
+}
+
+type filesystemQuotaUserList []quota.User
+
+func (values *filesystemQuotaUserList) String() string {
+	entries := make([]string, 0, len(*values))
+	for _, user := range *values {
+		entries = append(entries, user.Username+"="+strconv.FormatUint(uint64(user.UID), 10))
+	}
+	return strings.Join(entries, ",")
+}
+
+func (values *filesystemQuotaUserList) Set(value string) error {
+	parts := strings.SplitN(value, "=", 2)
+	if len(parts) != 2 || parts[0] == "" || len(parts[0]) > 64 || value != strings.TrimSpace(value) {
+		return errors.New("filesystem quota user must use username=UID")
+	}
+	for index, character := range parts[0] {
+		if (character >= 'a' && character <= 'z') || character == '_' || (index > 0 && ((character >= '0' && character <= '9') || character == '-')) {
+			continue
+		}
+		return errors.New("filesystem quota user must contain a valid Linux username")
+	}
+	uid, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil || uid == 0 || parts[1] != strconv.FormatUint(uid, 10) {
+		return errors.New("filesystem quota user must contain a nonzero numeric UID")
+	}
+	for _, user := range *values {
+		if user.Username == parts[0] || user.UID == uint32(uid) {
+			return errors.New("filesystem quota usernames and UIDs must not be repeated")
+		}
+	}
+	*values = append(*values, quota.User{Username: parts[0], UID: uint32(uid)})
+	return nil
+}
+
+var runFilesystemQuota = quota.Run
+
+func runFilesystemQuotaCollector(ctx context.Context, args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("filesystem-quota-collector", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	socketPath := flags.String("socket", "/run/codex-usage-dashboard/filesystem-quota.sock", "dashboard root-only filesystem quota ingest Unix socket")
+	zfsBin := flags.String("zfs-bin", "", "absolute path of the trusted ZFS executable")
+	homeDatasetPrefix := flags.String("home-dataset-prefix", "zroot/local/home", "dataset prefix containing per-user home datasets")
+	sharedDataset := flags.String("shared-dataset", "zroot/local/shared", "dataset carrying per-UID shared storage accounting")
+	users := filesystemQuotaUserList{}
+	flags.Var(&users, "user", "configured normal user as username=UID (repeatable)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("filesystem-quota-collector accepts no positional arguments")
+	}
+	if *socketPath == "" || !filepath.IsAbs(*socketPath) || filepath.Clean(*socketPath) != *socketPath {
+		return errors.New("filesystem quota socket must be a clean absolute path")
+	}
+	if *zfsBin == "" || !filepath.IsAbs(*zfsBin) || filepath.Clean(*zfsBin) != *zfsBin {
+		return errors.New("zfs-bin must be a clean absolute path")
+	}
+	if len(users) == 0 {
+		return errors.New("at least one --user username=UID is required")
+	}
+	for _, dataset := range []string{*homeDatasetPrefix, *sharedDataset} {
+		if dataset == "" || filepath.IsAbs(dataset) || filepath.Clean(dataset) != dataset || !strings.Contains(dataset, "/") || strings.ContainsAny(dataset, "@#\\\x00\r\n\t ") || strings.HasPrefix(dataset, "-") {
+			return errors.New("dataset names must be clean pool/dataset names")
+		}
+	}
+	return runFilesystemQuota(ctx, quota.Config{
+		SocketPath:        *socketPath,
+		ZFSBin:            *zfsBin,
+		HomeDatasetPrefix: *homeDatasetPrefix,
+		SharedDataset:     *sharedDataset,
+		Users:             []quota.User(users),
 	})
 }
 

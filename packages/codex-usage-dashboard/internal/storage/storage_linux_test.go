@@ -147,20 +147,52 @@ func TestScanLimitsArePartial(t *testing.T) {
 		writeFixture(t, filepath.Join(root, fmt.Sprintf("file-%03d", i)), 1)
 	}
 	observed := scanFixture(t, root, 10).Roots[0]
-	if observed.State != "partial" || observed.Complete || observed.Entries != 10 || observed.SkippedEntries == 0 {
+	if observed.State != "partial" || observed.Complete || observed.Entries != 10 || observed.SkippedEntries == 0 || observed.ScanLimit != "entry_limit" {
 		t.Fatalf("dishonest entry-limited state: %+v", observed)
 	}
 	snapshot, err := Scan(context.Background(), Config{Username: "codex", Roots: []RootConfig{{Label: "home", Path: root}}, ScanTimeout: time.Nanosecond})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.Roots[0].State != "partial" || snapshot.Roots[0].Complete {
+	if snapshot.Roots[0].State != "unavailable" || snapshot.Roots[0].Complete || snapshot.Roots[0].Entries != 0 || snapshot.Roots[0].ScanLimit != "time_limit" {
 		t.Fatal("expired deadline reported complete")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err = Scan(ctx, Config{Username: "codex", Roots: []RootConfig{{Label: "home", Path: root}}}); !errors.Is(err, context.Canceled) {
 		t.Fatal("parent cancellation not propagated")
+	}
+}
+
+func TestScanEntryBudgetCannotStarveSharedRoot(t *testing.T) {
+	home, shared := t.TempDir(), t.TempDir()
+	for i := 0; i < 30; i++ {
+		writeFixture(t, filepath.Join(home, fmt.Sprintf("file-%03d", i)), 1)
+	}
+	project := filepath.Join(shared, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(project, "data"), 4096)
+	snapshot, err := Scan(context.Background(), Config{Username: "codex", Roots: []RootConfig{{Label: "home", Path: home}, {Label: "shared", Path: shared}}, MaxEntries: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root := snapshot.Roots[0]; root.Entries != 10 || root.ScanLimit != "entry_limit" || root.State != "partial" {
+		t.Fatalf("home did not reach its own bounded budget: %+v", root)
+	}
+	if root := snapshot.Roots[1]; root.State != "ok" || !root.Complete || root.Entries != 3 || len(root.Directories) != 1 || root.Directories[0].Name != "project" {
+		t.Fatalf("entry-limited home starved shared: %+v", root)
+	}
+}
+
+func TestUnvisitedRootIsUnknownNotZeroMeasurement(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	w := walker{ctx: ctx, remaining: 10}
+	root, dirs := w.scanRoot(RootConfig{Label: "shared", Path: t.TempDir()})
+	if root.State != "unavailable" || root.Complete || root.Entries != 0 || root.ScanLimit != "cancelled" || len(dirs) != 0 {
+		t.Fatalf("unvisited root appears measured: %+v", root)
 	}
 }
 

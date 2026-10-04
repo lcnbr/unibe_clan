@@ -85,11 +85,20 @@ func Scan(ctx context.Context, cfg Config) (model.StorageSnapshot, error) {
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, cfg.ScanTimeout)
 	defer cancel()
-	w := walker{ctx: scanCtx, remaining: cfg.MaxEntries}
 	snapshot := model.StorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Username: cfg.Username, Roots: make([]model.StorageRoot, 0, len(cfg.Roots))}
 	trees := make([][]*directoryNode, 0, len(cfg.Roots))
+	// Reserve time and an entry budget for every root. A busy home must not
+	// consume the shared directory's opportunity to report, and the total
+	// account deadline stays unchanged to bound recurring metadata work.
+	rootTimeout := cfg.ScanTimeout / time.Duration(len(cfg.Roots))
+	if rootTimeout <= 0 {
+		rootTimeout = time.Nanosecond
+	}
 	for _, rootCfg := range cfg.Roots {
+		rootCtx, rootCancel := context.WithTimeout(scanCtx, rootTimeout)
+		w := walker{ctx: rootCtx, remaining: cfg.MaxEntries}
 		root, tree := w.scanRoot(rootCfg)
+		rootCancel()
 		snapshot.Roots = append(snapshot.Roots, root)
 		trees = append(trees, tree)
 	}
@@ -125,7 +134,7 @@ type rootWalk struct {
 func (w *walker) scanRoot(cfg RootConfig) (model.StorageRoot, []*directoryNode) {
 	root := model.StorageRoot{Label: cfg.Label, Path: cfg.Path, State: "unavailable", Directories: []model.StorageDirectory{}}
 	if w.stopped() {
-		root.State = "partial"
+		root.ScanLimit = w.scanLimit()
 		return root, nil
 	}
 	fd, err := openRoot(cfg.Path)
@@ -148,6 +157,7 @@ func (w *walker) scanRoot(cfg RootConfig) (model.StorageRoot, []*directoryNode) 
 	root.AllocatedBytes, root.ApparentBytes = result.allocated, result.apparent
 	if !root.Complete {
 		root.State = "partial"
+		root.ScanLimit = w.scanLimit()
 	}
 	return root, result.node.children
 }
@@ -171,7 +181,19 @@ func openRoot(path string) (int, error) {
 }
 
 func (w *walker) stopped() bool { return w.remaining <= 0 || w.ctx.Err() != nil }
-func (rw *rootWalk) skip()      { rw.root.SkippedEntries++; rw.root.Complete = false }
+func (w *walker) scanLimit() string {
+	if errors.Is(w.ctx.Err(), context.Canceled) {
+		return "cancelled"
+	}
+	if w.ctx.Err() != nil {
+		return "time_limit"
+	}
+	if w.remaining <= 0 {
+		return "entry_limit"
+	}
+	return ""
+}
+func (rw *rootWalk) skip() { rw.root.SkippedEntries++; rw.root.Complete = false }
 
 func (w *walker) walk(fd int, name, path string, depth int, stat syscall.Stat_t, rw *rootWalk) walkResult {
 	result := walkResult{allocated: blockBytes(stat.Blocks), apparent: positiveSize(stat.Size)}

@@ -32,10 +32,49 @@
   }
 
   function rootMeasurement(root, key) {
-    if (!root || !["ok", "partial"].includes(root.state)) {
+    if (!root || !["ok", "partial"].includes(root.state) || (root.state === "partial" && root.entries === 0)) {
       return null;
     }
     return bytes(root[key]);
+  }
+
+  function quotaRoots(user) {
+    const report = user && user.filesystemQuota;
+    if (!report || report.schemaVersion !== 1 || !Array.isArray(report.roots)) return [];
+    return report.roots.filter((root) => root && (root.label === "home" || root.label === "shared"));
+  }
+
+  function quotaRoot(user, label) {
+    const scope = label === "home" ? "dataset" : "user";
+    return quotaRoots(user).find((root) => root.label === label && root.scope === scope) || null;
+  }
+
+  function quotaMeasurement(root, key) {
+    return root && root.state === "ok" ? bytes(root[key]) : null;
+  }
+
+  function quotaUnlimited(root) {
+    return Boolean(root && root.state === "ok" && root.quotaBytes === null);
+  }
+
+  function quotaLimitText(root) {
+    return quotaUnlimited(root) ? "Unlimited" : formatBytes(quotaMeasurement(root, "quotaBytes"));
+  }
+
+  function quotaFree(root) {
+    return quotaMeasurement(root, quotaUnlimited(root) ? "filesystemAvailableBytes" : "availableBytes");
+  }
+
+  function quotaIsStale(user, nowMs = Date.now()) {
+    if (!user || user.quotaStale === true || !Number.isFinite(nowMs)) return true;
+    const value = user.filesystemQuota && user.filesystemQuota.observedAt;
+    const timestamp = typeof value === "string" && value.trim() ? Date.parse(value) : NaN;
+    return !Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > 5 * 60 * 1000;
+  }
+
+  function scanLimitText(root) {
+    const labels = { entry_limit: "Entry limit reached", time_limit: "Scan time limit reached", cancelled: "Scan cancelled" };
+    return root && Object.prototype.hasOwnProperty.call(labels, root.scanLimit) ? labels[root.scanLimit] : "";
   }
 
   function userTotals(user) {
@@ -83,12 +122,13 @@
     if (!term) return true;
     const identity = [user && user.username, user && user.account && user.account.email];
     return identity.some((value) => typeof value === "string" && value.toLocaleLowerCase().includes(term)) ||
-      roots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term) || directoryMatches(root, term));
+      roots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term) || directoryMatches(root, term)) ||
+      quotaRoots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term));
   }
 
   function selectUsers(users, query) {
     return (Array.isArray(users) ? users : []).filter((user) => user && typeof user.username === "string" && matchesUser(user, query))
-      .slice().sort((a, b) => largestCompare(a, b, (user) => userTotals(user).allocatedBytes) || naturalCompare(a.username, b.username));
+      .slice().sort((a, b) => largestCompare(a, b, (user) => quotaMeasurement(quotaRoot(user, "home"), "usedBytes")) || naturalCompare(a.username, b.username));
   }
 
   function largestDirectory(user) {
@@ -127,6 +167,7 @@
     return !known;
   }
 
-  return { bytes, formatBytes, roots, rootMeasurement, userTotals, directories, selectUsers, largestDirectory,
+  return { bytes, formatBytes, roots, rootMeasurement, userTotals, quotaRoots, quotaRoot, quotaMeasurement,
+    quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
     barPercent, validSnapshot, tabFromHash, isStale };
 });

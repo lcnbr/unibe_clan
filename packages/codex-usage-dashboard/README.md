@@ -27,8 +27,24 @@ the Linux user when their OpenAI login changes.
 
 ### Storage
 
-Each row shows allocated-block and apparent-byte totals for that user's home
-and `/shared/<username>`, plus an expandable largest-directory-first breakdown.
+Each row is ranked by authoritative home ZFS usage and shows used space, the
+home quota and currently available space. A dedicated read-only ZFS collector
+refreshes this accounting about once a minute; it does not walk directories.
+Home accounting uses `referenced` against `refquota`, or `used` against `quota`
+when there is no reference quota. Available space is the actual ZFS `available`
+property, so other filesystem and pool constraints are reflected as well.
+Quota reports older than five minutes are marked stale independently of scans.
+
+Shared accounting shows files owned by the Linux UID across the configured
+shared dataset, not just files under `/shared/<username>`. A missing query is
+Unknown; a successfully queried zero user quota means Unlimited. When shared
+has no user quota, its free space is labelled Filesystem free: that capacity is
+shared, not reserved for the user, and is never added across account rows.
+The ZFS collector is enabled explicitly for itphlies; generic non-ZFS hosts do
+not run it. No quotas, datasets, snapshots or user files are modified.
+
+An expandable directory breakdown separately shows allocated-block and
+apparent-byte estimates for the home and `/shared/<username>` roots.
 The breakdown keeps the eight largest sibling directories, up to four visible
 levels and 128 directory nodes across both roots. Directory totals include all
 visited contents, even when smaller directory names are omitted. Files directly
@@ -36,12 +52,17 @@ inside a directory contribute to its total but are not individually disclosed.
 
 Dedicated, unprivileged `codex-storage-collector-<user>` oneshots run independently
 of quota/authentication collection. Their timers refresh about every 15 minutes
-with staggered startup and random jitter. Each scan is limited to 20 seconds and
-250,000 entries, runs at low CPU/I/O priority, and reads only inode metadata. It
+with staggered startup and random jitter. Each account has a 20-second total
+scan deadline, split equally between its roots; each root has an independent
+250,000-entry cap so home cannot exhaust shared's entry budget. Scans run at low
+CPU/I/O priority and read only inode metadata. They
 does not open file contents, follow symbolic links, traverse other filesystems,
 or inspect `/common` or `/nix/store`. Inaccessible, changing, cross-device or
 limit-truncated trees are explicitly partial lower bounds; an unavailable root
 or a collector that has not reported is not treated as an empty directory.
+Entry/time limits are labelled explicitly; unvisited roots are Unknown. On
+partial scans, the largest directory means the largest measured directory,
+not proof that an unvisited directory is smaller.
 Snapshots older than 35 minutes are marked stale.
 
 Allocated bytes are the sum of inode `st_blocks * 512`, with hard links counted
@@ -50,8 +71,16 @@ can therefore look much larger. These values are filesystem estimates, not ZFS
 pool usage, dataset quotas, snapshot space or unique compressed physical bytes;
 do not sum them to estimate remaining pool capacity.
 
-The server accepts storage snapshots over the separate peer-UID-authenticated
-`storage.sock`, keeps them only in memory, and serves `/api/v1/storage` as a
+The server accepts directory snapshots over the separate peer-UID-authenticated
+`storage.sock`, and authoritative accounting over `filesystem-quota.sock` from
+UID 0 only. User directory reporters cannot set authoritative quota values.
+The collector has no ZFS administrative capability: its only retained
+capability is `CAP_SETUID`, used to query each account's own shared accounting
+in a child ZFS process. Publishing remains UID 0. Homes, `/shared`, and `/common`
+are inaccessible to the collector; it reads configured ZFS properties via
+`/dev/zfs`, never file contents. Queries have time/output bounds and only run
+the fixed `zfs get` executable and administrator-configured dataset inventory.
+The server keeps both report types only in memory and serves `/api/v1/storage` as a
 cached read-only endpoint. Selecting or refreshing the Storage tab never starts
 a filesystem walk or accepts arbitrary paths. Directory names are displayed as
 text, not HTML. The existing private tailnet route and authenticated public proxy
@@ -321,7 +350,9 @@ nix run . -- serve \
   --demo \
   --listen 127.0.0.1:8877 \
   --socket /tmp/codex-usage-dashboard-demo.sock \
-  --activity-socket /tmp/codex-usage-dashboard-demo-activity.sock
+  --activity-socket /tmp/codex-usage-dashboard-demo-activity.sock \
+  --storage-socket /tmp/codex-usage-dashboard-demo-storage.sock \
+  --filesystem-quota-socket /tmp/codex-usage-dashboard-demo-filesystem-quota.sock
 ```
 
 Open <http://127.0.0.1:8877/> and stop the preview with Ctrl-C.

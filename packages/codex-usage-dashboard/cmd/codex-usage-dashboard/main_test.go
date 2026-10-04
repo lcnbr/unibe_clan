@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"codex-usage-dashboard/internal/quota"
 )
 
 func TestValidateListenAddress(t *testing.T) {
@@ -206,6 +208,87 @@ func TestStorageCollectorRejectsUnsafeConfiguration(t *testing.T) {
 	}
 }
 
+func TestServeRejectsUnsafeFilesystemQuotaSocketBeforeUserLookup(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"relative", []string{"--filesystem-quota-socket", "quota.sock"}, "clean absolute path"},
+		{"empty", []string{"--filesystem-quota-socket", ""}, "clean absolute path"},
+		{"unclean", []string{"--filesystem-quota-socket", "/tmp/nested/../quota.sock"}, "clean absolute path"},
+		{"usage collision", []string{"--socket", "/tmp/quota.sock", "--filesystem-quota-socket", "/tmp/quota.sock"}, "sockets must use different paths"},
+		{"activity collision", []string{"--activity-socket", "/tmp/quota.sock", "--filesystem-quota-socket", "/tmp/quota.sock"}, "sockets must use different paths"},
+		{"storage collision", []string{"--storage-socket", "/tmp/quota.sock", "--filesystem-quota-socket", "/tmp/quota.sock"}, "sockets must use different paths"},
+		{"normalized collision", []string{"--storage-socket", "/tmp/nested/../quota.sock", "--filesystem-quota-socket", "/tmp/quota.sock"}, "sockets must use different paths"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := runServe(context.Background(), test.args, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("runServe error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestFilesystemQuotaCollectorRejectsUnsafeConfiguration(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing executable", nil, "zfs-bin"},
+		{"relative executable", []string{"--zfs-bin", "zfs"}, "zfs-bin"},
+		{"unclean executable", []string{"--zfs-bin", "/usr/../bin/zfs"}, "zfs-bin"},
+		{"no users", []string{"--zfs-bin", "/bin/zfs"}, "at least one --user"},
+		{"relative socket", []string{"--socket", "quota.sock"}, "clean absolute path"},
+		{"root uid", []string{"--user", "root=0"}, "nonzero numeric UID"},
+		{"bad uid", []string{"--user", "alice=-1"}, "nonzero numeric UID"},
+		{"overflow uid", []string{"--user", "alice=4294967296"}, "nonzero numeric UID"},
+		{"leading-zero uid", []string{"--user", "alice=01000"}, "nonzero numeric UID"},
+		{"path username", []string{"--user", "../alice=1000"}, "valid Linux username"},
+		{"malformed user", []string{"--user", "alice"}, "username=UID"},
+		{"duplicate name", []string{"--user", "alice=1000", "--user", "alice=1001"}, "must not be repeated"},
+		{"duplicate uid", []string{"--user", "alice=1000", "--user", "bob=1000"}, "must not be repeated"},
+		{"broad home prefix", []string{"--zfs-bin", "/bin/zfs", "--user", "alice=1000", "--home-dataset-prefix", "zroot"}, "pool/dataset"},
+		{"unclean home prefix", []string{"--zfs-bin", "/bin/zfs", "--user", "alice=1000", "--home-dataset-prefix", "zroot/local/../home"}, "pool/dataset"},
+		{"snapshot dataset", []string{"--zfs-bin", "/bin/zfs", "--user", "alice=1000", "--shared-dataset", "zroot/local/shared@snapshot"}, "pool/dataset"},
+		{"dataset option", []string{"--zfs-bin", "/bin/zfs", "--user", "alice=1000", "--shared-dataset", "-o/name"}, "pool/dataset"},
+		{"positionals", []string{"extra"}, "no positional arguments"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := runFilesystemQuotaCollector(context.Background(), test.args, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("runFilesystemQuotaCollector error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestFilesystemQuotaCollectorPassesConfiguredUIDsWithoutLookup(t *testing.T) {
+	previous := runFilesystemQuota
+	defer func() { runFilesystemQuota = previous }()
+	var got quota.Config
+	runFilesystemQuota = func(_ context.Context, cfg quota.Config) error {
+		got = cfg
+		return nil
+	}
+	err := run(context.Background(), []string{
+		"filesystem-quota-collector", "--zfs-bin", "/nix/store/trusted-zfs/bin/zfs",
+		"--socket", "/run/dashboard/quota.sock", "--home-dataset-prefix", "tank/home",
+		"--shared-dataset", "tank/shared", "--user", "not-a-local-account=1001", "--user", "codex-dummy-0=1002",
+	}, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SocketPath != "/run/dashboard/quota.sock" || got.ZFSBin != "/nix/store/trusted-zfs/bin/zfs" || got.HomeDatasetPrefix != "tank/home" || got.SharedDataset != "tank/shared" {
+		t.Fatalf("collector configuration = %+v", got)
+	}
+	if len(got.Users) != 2 || got.Users[0].Username != "not-a-local-account" || got.Users[0].UID != 1001 || got.Users[1].Username != "codex-dummy-0" || got.Users[1].UID != 1002 {
+		t.Fatalf("configured users = %+v", got.Users)
+	}
+}
+
 func TestServeStopsAllIngestSockets(t *testing.T) {
 	currentUser, err := osuser.Current()
 	if err != nil {
@@ -229,6 +312,7 @@ func TestServeStopsAllIngestSockets(t *testing.T) {
 		filepath.Join(directory, "usage.sock"),
 		filepath.Join(directory, "activity.sock"),
 		filepath.Join(directory, "storage.sock"),
+		filepath.Join(directory, "filesystem-quota.sock"),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -240,6 +324,7 @@ func TestServeStopsAllIngestSockets(t *testing.T) {
 			"--socket", sockets[0],
 			"--activity-socket", sockets[1],
 			"--storage-socket", sockets[2],
+			"--filesystem-quota-socket", sockets[3],
 		}, io.Discard, io.Discard)
 	}()
 	deadline := time.After(5 * time.Second)
@@ -277,6 +362,15 @@ func TestServeStopsAllIngestSockets(t *testing.T) {
 }
 
 func TestServeIngestFailureStopsOtherServers(t *testing.T) {
+	for _, failedSocketName := range []string{"storage.sock", "filesystem-quota.sock"} {
+		t.Run(failedSocketName, func(t *testing.T) {
+			testServeIngestFailureStopsOtherServers(t, failedSocketName)
+		})
+	}
+}
+
+func testServeIngestFailureStopsOtherServers(t *testing.T, failedSocketName string) {
+	t.Helper()
 	currentUser, err := osuser.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -286,8 +380,8 @@ func TestServeIngestFailureStopsOtherServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(directory)
-	storagePath := filepath.Join(directory, "storage.sock")
-	if err := os.WriteFile(storagePath, []byte("must remain intact"), 0o600); err != nil {
+	failedPath := filepath.Join(directory, failedSocketName)
+	if err := os.WriteFile(failedPath, []byte("must remain intact"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -305,19 +399,23 @@ func TestServeIngestFailureStopsOtherServers(t *testing.T) {
 		"--user", currentUser.Username,
 		"--socket", filepath.Join(directory, "usage.sock"),
 		"--activity-socket", filepath.Join(directory, "activity.sock"),
-		"--storage-socket", storagePath,
+		"--storage-socket", filepath.Join(directory, "storage.sock"),
+		"--filesystem-quota-socket", filepath.Join(directory, "filesystem-quota.sock"),
 	}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "dashboard service stopped") {
 		t.Fatalf("serve error = %v, want ingest startup failure", err)
 	}
-	for _, name := range []string{"usage.sock", "activity.sock"} {
+	for _, name := range []string{"usage.sock", "activity.sock", "storage.sock", "filesystem-quota.sock"} {
+		if name == failedSocketName {
+			continue
+		}
 		if _, err := os.Lstat(filepath.Join(directory, name)); !os.IsNotExist(err) {
 			t.Errorf("surviving ingest socket %s: %v", name, err)
 		}
 	}
-	data, err := os.ReadFile(storagePath)
+	data, err := os.ReadFile(failedPath)
 	if err != nil || string(data) != "must remain intact" {
-		t.Fatalf("storage startup replaced a non-socket path: %q, %v", data, err)
+		t.Fatalf("ingest startup replaced a non-socket path: %q, %v", data, err)
 	}
 	listener, err := net.Listen("tcp", httpAddress)
 	if err != nil {

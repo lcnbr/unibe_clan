@@ -1,0 +1,82 @@
+package hub
+
+import (
+	"errors"
+	"time"
+
+	"codex-usage-dashboard/internal/model"
+)
+
+const filesystemQuotaStaleAfter = 5 * time.Minute
+
+type filesystemQuotaObservation struct {
+	snapshot model.FilesystemQuotaSnapshot
+	seenAt   time.Time
+}
+
+// ApplyFilesystemQuota accepts only root's independent ZFS accounting stream.
+// User-owned directory collectors cannot alter these authoritative figures.
+func (h *Hub) ApplyFilesystemQuota(uid uint32, snapshot model.FilesystemQuotaSnapshot) error {
+	if uid != 0 {
+		return errors.New("filesystem quota requires root peer")
+	}
+	if err := snapshot.Validate(); err != nil {
+		return errors.New("invalid filesystem quota snapshot")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, exists := h.entries[snapshot.Username]; !exists {
+		return errors.New("unknown filesystem quota user")
+	}
+	now := h.now().UTC()
+	if snapshot.ObservedAt.After(now.Add(time.Minute)) || snapshot.ObservedAt.Before(now.Add(-24*time.Hour)) {
+		return errors.New("filesystem quota timestamp outside allowed range")
+	}
+	if h.filesystemQuota == nil {
+		h.filesystemQuota = make(map[string]filesystemQuotaObservation, len(h.order))
+	}
+	if prior, exists := h.filesystemQuota[snapshot.Username]; exists && snapshot.ObservedAt.Before(prior.snapshot.ObservedAt) {
+		return errors.New("out-of-order filesystem quota snapshot")
+	}
+	h.filesystemQuota[snapshot.Username] = filesystemQuotaObservation{snapshot: cloneFilesystemQuotaSnapshot(snapshot), seenAt: now}
+	return nil
+}
+
+func cloneFilesystemQuotaSnapshot(snapshot model.FilesystemQuotaSnapshot) model.FilesystemQuotaSnapshot {
+	copy := snapshot
+	copy.Roots = make([]model.FilesystemQuotaRoot, len(snapshot.Roots))
+	for i, root := range snapshot.Roots {
+		copy.Roots[i] = root
+		copy.Roots[i].UsedBytes = cloneQuotaBytes(root.UsedBytes)
+		copy.Roots[i].QuotaBytes = cloneQuotaBytes(root.QuotaBytes)
+		copy.Roots[i].AvailableBytes = cloneQuotaBytes(root.AvailableBytes)
+		copy.Roots[i].FilesystemAvailableBytes = cloneQuotaBytes(root.FilesystemAvailableBytes)
+	}
+	return copy
+}
+
+func cloneQuotaBytes(number *int64) *int64 {
+	if number == nil {
+		return nil
+	}
+	copy := *number
+	return &copy
+}
+
+func (h *Hub) seedFilesystemQuotaDemo(username string, index int, observedAt time.Time) {
+	const gib = int64(1 << 30)
+	used, limit, free := int64(index+1)*8*gib, 50*gib, 42*gib-int64(index)*8*gib
+	if free < 0 {
+		free = 0
+	}
+	sharedUsed, sharedFree := int64(index+1)*16*gib, 500*gib
+	snapshot := model.FilesystemQuotaSnapshot{SchemaVersion: model.FilesystemQuotaSchemaVersion, Username: username, ObservedAt: observedAt,
+		Roots: []model.FilesystemQuotaRoot{
+			{Label: "home", Path: "/home/" + username, State: "ok", Dataset: "demo/home/" + username, Scope: "dataset", UsedBytes: &used, QuotaBytes: &limit, AvailableBytes: &free, FilesystemAvailableBytes: &free, QuotaKind: "refquota"},
+			{Label: "shared", Path: "/shared/" + username, State: "ok", Dataset: "demo/shared", Scope: "user", UsedBytes: &sharedUsed, AvailableBytes: &sharedFree, FilesystemAvailableBytes: &sharedFree, QuotaKind: "none"},
+		}}
+	if index%3 == 2 {
+		snapshot.Roots[1] = model.FilesystemQuotaRoot{Label: "shared", Path: "/shared/" + username, State: "unavailable", Dataset: "demo/shared", Scope: "user", QuotaKind: "none"}
+	}
+	_ = h.ApplyFilesystemQuota(0, snapshot)
+}

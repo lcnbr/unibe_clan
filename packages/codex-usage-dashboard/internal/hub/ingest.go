@@ -19,12 +19,13 @@ import (
 )
 
 type IngestServer struct {
-	Hub            *Hub
-	Storage        bool
-	SocketPath     string
-	MaxPayload     int64
-	ReadTimeout    time.Duration
-	MaxConnections int
+	Hub             *Hub
+	Storage         bool
+	FilesystemQuota bool
+	SocketPath      string
+	MaxPayload      int64
+	ReadTimeout     time.Duration
+	MaxConnections  int
 }
 
 type ingestReply struct {
@@ -38,6 +39,9 @@ func (s *IngestServer) Serve(ctx context.Context) error {
 	}
 	if s.SocketPath == "" {
 		return errors.New("ingest socket path is required")
+	}
+	if s.Storage && s.FilesystemQuota {
+		return errors.New("ingest streams must use separate sockets")
 	}
 	if s.MaxPayload <= 0 {
 		s.MaxPayload = 64 << 10
@@ -67,6 +71,8 @@ func (s *IngestServer) Serve(ctx context.Context) error {
 		_ = listener.Close()
 		_ = removeOwnedSocket(s.SocketPath, ownedSocket)
 	}()
+	// Group access lets the capability-free root collector connect to this
+	// dashboard-owned socket. SO_PEERCRED still rejects every non-root writer.
 	if err := os.Chmod(s.SocketPath, 0o660); err != nil {
 		return fmt.Errorf("set ingest socket permissions: %w", err)
 	}
@@ -114,6 +120,10 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 		writeIngestReply(conn, ingestReply{Error: "peer_credentials"})
 		return
 	}
+	if s.FilesystemQuota && uid != 0 {
+		writeIngestReply(conn, ingestReply{Error: "root_peer_required"})
+		return
+	}
 	data, err := io.ReadAll(io.LimitReader(conn, s.MaxPayload+1))
 	if err != nil || int64(len(data)) > s.MaxPayload {
 		writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
@@ -121,6 +131,19 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
+	if s.FilesystemQuota {
+		var snapshot model.FilesystemQuotaSnapshot
+		if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {
+			writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+			return
+		}
+		if s.Hub.ApplyFilesystemQuota(uid, snapshot) != nil {
+			writeIngestReply(conn, ingestReply{Error: "rejected"})
+			return
+		}
+		writeIngestReply(conn, ingestReply{OK: true})
+		return
+	}
 	if s.Storage {
 		var snapshot model.StorageSnapshot
 		if err := decoder.Decode(&snapshot); err != nil {

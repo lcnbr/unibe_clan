@@ -110,12 +110,12 @@
             <button id="storage-refresh" class="quiet-button" type="button">Refresh snapshot</button>
           </div>
         </header>
-        <p id="storage-copy" class="storage-copy">Largest users and directories first. Allocated is an inode-block estimate, not unique physical space on ZFS. Apparent is the logical file size; sparse files can be much larger.</p>
+        <p id="storage-copy" class="storage-copy">Accounts are ranked by authoritative home ZFS usage. Home used, quota and free space come from filesystem accounting, independently of bounded directory scans.</p>
         <div class="storage-view-meta">
           <span id="storage-count">— users</span>
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
         </div>
-        <p class="storage-scope-copy">Read-only, cached scans of each user's home and shared directory only. Excludes <code>/common</code> and <code>/nix</code>. Partial scans are lower bounds. Refreshing this view never starts a disk scan.</p>
+        <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Directory breakdowns scan only <code>/home/&lt;user&gt;</code> and <code>/shared/&lt;user&gt;</code>, excluding <code>/common</code> and <code>/nix</code>. Partial scans are lower bounds, not quota totals. Refreshing only reads cached reports.</p>
         <div id="storage-demo-banner" class="demo-banner" hidden>Preview storage data is active. No user information is being shown.</div>
         <div id="storage-users" class="storage-users" role="region" aria-labelledby="storage-heading" aria-describedby="storage-copy" aria-busy="false">
           <p class="storage-empty">Open this tab to load the latest storage snapshot.</p>
@@ -127,7 +127,7 @@
 
     <footer>
       <p id="capacity-footer">Usage is rounded to whole percentages; 0% can mean less than 0.5%.</p>
-      <p id="storage-footer" hidden>Directory rows show the largest retained children, not every file. User totals include files directly in the root; directory bars are relative to that root.</p>
+      <p id="storage-footer" hidden>ZFS accounting determines quota usage and available space. Directory “Allocated” is an inode-block estimate, not unique ZFS physical usage; “Apparent” is logical file size. Directory bars use the measured root, and only the largest retained children are shown. Unscanned directories are unknown. Filesystem free is shared capacity, never added across accounts.</p>
     </footer>
   </div>
   <noscript>This dashboard requires JavaScript to display live account status.</noscript>

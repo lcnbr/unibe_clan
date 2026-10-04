@@ -15,12 +15,14 @@ type storageObservation struct {
 }
 
 type StorageUserStatus struct {
-	Username   string                 `json:"username"`
-	Role       model.UserRole         `json:"role"`
-	Account    *model.Account         `json:"account,omitempty"`
-	Storage    *model.StorageSnapshot `json:"storage,omitempty"`
-	Stale      bool                   `json:"stale"`
-	LastSeenAt *time.Time             `json:"lastSeenAt,omitempty"`
+	Username        string                         `json:"username"`
+	Role            model.UserRole                 `json:"role"`
+	Account         *model.Account                 `json:"account,omitempty"`
+	Storage         *model.StorageSnapshot         `json:"storage,omitempty"`
+	Stale           bool                           `json:"stale"`
+	LastSeenAt      *time.Time                     `json:"lastSeenAt,omitempty"`
+	FilesystemQuota *model.FilesystemQuotaSnapshot `json:"filesystemQuota,omitempty"`
+	QuotaStale      bool                           `json:"quotaStale"`
 }
 
 type StorageResponse struct {
@@ -82,13 +84,18 @@ func (h *Hub) StorageStatus() StorageResponse {
 			(role == model.UserRoleAnchor && snapshotAccountKey(stored.current) != model.AccountKey(stored.identity.ExpectedEmail)) {
 			account = nil
 		}
-		user := StorageUserStatus{Username: username, Role: role, Account: cloneAccount(account), Stale: true}
+		user := StorageUserStatus{Username: username, Role: role, Account: cloneAccount(account), Stale: true, QuotaStale: true}
 		if observed, exists := h.storage[username]; exists {
 			copied := cloneStorageSnapshot(observed.snapshot)
 			seenAt := observed.seenAt
 			user.Storage = &copied
 			user.LastSeenAt = &seenAt
 			user.Stale = now.Sub(observed.seenAt) > storageStaleAfter || now.Sub(copied.ObservedAt) > storageStaleAfter
+		}
+		if observed, exists := h.filesystemQuota[username]; exists {
+			copied := cloneFilesystemQuotaSnapshot(observed.snapshot)
+			user.FilesystemQuota = &copied
+			user.QuotaStale = now.Sub(observed.seenAt) > filesystemQuotaStaleAfter || now.Sub(copied.ObservedAt) > filesystemQuotaStaleAfter
 		}
 		response.Users = append(response.Users, user)
 	}
@@ -144,4 +151,5 @@ func (h *Hub) seedStorageDemo(uid uint32, username string, index int, observedAt
 		shared = model.StorageRoot{Label: "shared", Path: "/shared/" + username, State: "unavailable", SkippedEntries: 1}
 	}
 	_ = h.ApplyStorage(uid, model.StorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Username: username, ObservedAt: observedAt, Roots: []model.StorageRoot{root, shared}})
+	h.seedFilesystemQuotaDemo(username, index, observedAt)
 }

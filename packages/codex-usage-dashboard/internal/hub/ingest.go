@@ -131,7 +131,27 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
+	var envelope struct {
+		Scope string `json:"scope"`
+	}
+	if json.Unmarshal(data, &envelope) != nil {
+		writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+		return
+	}
 	if s.FilesystemQuota {
+		if envelope.Scope == "common" {
+			var snapshot model.CommonFilesystemQuotaSnapshot
+			if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {
+				writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+				return
+			}
+			if s.Hub.ApplyCommonFilesystemQuota(uid, snapshot) != nil {
+				writeIngestReply(conn, ingestReply{Error: "rejected"})
+				return
+			}
+			writeIngestReply(conn, ingestReply{OK: true})
+			return
+		}
 		var snapshot model.FilesystemQuotaSnapshot
 		if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {
 			writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
@@ -145,6 +165,19 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 		return
 	}
 	if s.Storage {
+		if envelope.Scope == "common" {
+			var snapshot model.CommonStorageSnapshot
+			if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {
+				writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+				return
+			}
+			if s.Hub.ApplyCommonStorage(uid, snapshot) != nil {
+				writeIngestReply(conn, ingestReply{Error: "rejected"})
+				return
+			}
+			writeIngestReply(conn, ingestReply{OK: true})
+			return
+		}
 		var snapshot model.StorageSnapshot
 		if err := decoder.Decode(&snapshot); err != nil {
 			writeIngestReply(conn, ingestReply{Error: "invalid_payload"})

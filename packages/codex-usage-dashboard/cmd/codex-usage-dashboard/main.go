@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"codex-usage-dashboard/internal/activity"
+	"codex-usage-dashboard/internal/cleanup"
 	"codex-usage-dashboard/internal/collector"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/hub"
@@ -59,6 +60,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runCollector(ctx, args[1:], stderr)
 	case "storage-collector":
 		return runStorageCollector(ctx, args[1:], stderr)
+	case "common-storage-collector":
+		return runCommonStorageCollector(ctx, args[1:], stderr)
+	case "cleanup-worker":
+		return runCleanupWorker(ctx, args[1:], stderr)
 	case "filesystem-quota-collector":
 		return runFilesystemQuotaCollector(ctx, args[1:], stderr)
 	case "hook-report":
@@ -80,6 +85,8 @@ func printUsage(writer io.Writer) {
   codex-usage-dashboard serve [options]
   codex-usage-dashboard collector [options]
   codex-usage-dashboard storage-collector [options]
+  codex-usage-dashboard common-storage-collector [options]
+  codex-usage-dashboard cleanup-worker [options]
   codex-usage-dashboard filesystem-quota-collector [options]
   codex-usage-dashboard hook-report --socket PATH
   codex-usage-dashboard version
@@ -197,6 +204,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	socketPath := flags.String("socket", "/run/codex-usage-dashboard/ingest.sock", "collector ingest Unix socket")
 	storageSocketPath := flags.String("storage-socket", "/run/codex-usage-dashboard/storage.sock", "storage collector ingest Unix socket")
 	filesystemQuotaSocketPath := flags.String("filesystem-quota-socket", "/run/codex-usage-dashboard/filesystem-quota.sock", "root-only filesystem quota ingest Unix socket")
+	commonStorageUser := flags.String("common-storage-user", "", "dedicated common metadata scanner service username")
+	cleanupSocketDir := flags.String("cleanup-socket-dir", "", "administrator-enabled fixed per-user cleanup socket directory")
 	activitySocketPath := flags.String("activity-socket", "/run/codex-usage-dashboard/activity.sock", "managed hook activity Unix socket")
 	activitySocketGroup := flags.String("activity-socket-group", "", "group owning the managed hook activity socket")
 	activityLease := flags.Duration("activity-lease", 30*time.Minute, "active-turn expiry without a hook event")
@@ -216,6 +225,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if flags.NArg() != 0 {
 		return errors.New("serve accepts no positional arguments")
+	}
+	if *cleanupSocketDir != "" && (*demo || *cleanupSocketDir != "/run/codex-safe-cleanup") {
+		return errors.New("cleanup requires the fixed runtime socket directory and cannot run in demo mode")
 	}
 	if len(users) == 0 {
 		users = stringList{
@@ -278,6 +290,26 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
+	if *commonStorageUser != "" {
+		identity, lookupErr := osuser.Lookup(*commonStorageUser)
+		if lookupErr != nil {
+			return errors.New("common storage service user unavailable")
+		}
+		uid, parseErr := strconv.ParseUint(identity.Uid, 10, 32)
+		if parseErr != nil {
+			return errors.New("invalid common storage service UID")
+		}
+		if err := state.SetCommonStorageUID(uint32(uid)); err != nil {
+			return err
+		}
+	}
+	var cleanupManager *cleanup.Manager
+	if *cleanupSocketDir != "" {
+		cleanupManager, err = cleanup.New(ctx, users, cleanup.Client(*cleanupSocketDir))
+		if err != nil {
+			return err
+		}
+	}
 	activityIdentities := make([]activity.Identity, 0, len(identities))
 	for _, identity := range identities {
 		activityIdentities = append(activityIdentities, activity.Identity{
@@ -318,6 +350,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		History:      retainedHistory,
 		Assets:       web.Files(),
 		AllowedHosts: allowedHosts,
+		Cleanup:      cleanupManager,
 	}).Handler()
 	if err != nil {
 		return err
@@ -409,6 +442,48 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	return serviceErr
 }
 
+func runCleanupWorker(ctx context.Context, args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("cleanup-worker", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	username := flags.String("username", "", "fixed cleanup account username")
+	allowedUser := flags.String("allowed-user", "", "only permitted dashboard peer username")
+	uvBin := flags.String("uv-bin", "", "fixed absolute uv executable")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *username == "" || *allowedUser == "" || !filepath.IsAbs(*uvBin) {
+		return errors.New("invalid cleanup worker arguments")
+	}
+	account, err := osuser.Lookup(*username)
+	if err != nil || account.Uid != strconv.Itoa(os.Getuid()) || os.Getuid() == 0 {
+		return errors.New("cleanup worker must run as its configured account")
+	}
+	peer, err := osuser.Lookup(*allowedUser)
+	if err != nil {
+		return errors.New("cleanup dashboard peer unavailable")
+	}
+	uid, err := strconv.ParseUint(peer.Uid, 10, 32)
+	if err != nil || uid == 0 {
+		return errors.New("invalid cleanup dashboard peer")
+	}
+	return cleanup.ServeConnection(ctx, os.Stdin, uint32(uid), *username, *uvBin)
+}
+
+func runCommonStorageCollector(ctx context.Context, args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("common-storage-collector", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	socket := flags.String("socket", "/run/codex-usage-dashboard/storage.sock", "fixed storage ingest Unix socket")
+	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "common metadata scan deadline")
+	maxEntries := flags.Int("max-entries", 250000, "maximum inspected common metadata entries")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || !filepath.IsAbs(*socket) || filepath.Clean(*socket) != *socket || *scanTimeout <= 0 || *scanTimeout > 20*time.Second || *maxEntries < 1 || *maxEntries > 250000 {
+		return errors.New("invalid common storage collector arguments")
+	}
+	return storage.RunCommon(ctx, storage.Config{SocketPath: *socket, ScanTimeout: *scanTimeout, MaxEntries: *maxEntries})
+}
+
 func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("storage-collector", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -497,6 +572,7 @@ func runFilesystemQuotaCollector(ctx context.Context, args []string, stderr io.W
 	zfsBin := flags.String("zfs-bin", "", "absolute path of the trusted ZFS executable")
 	homeDatasetPrefix := flags.String("home-dataset-prefix", "zroot/local/home", "dataset prefix containing per-user home datasets")
 	sharedDataset := flags.String("shared-dataset", "zroot/local/shared", "dataset carrying per-UID shared storage accounting")
+	commonDataset := flags.String("common-dataset", "", "optional fixed dataset mounted at /common")
 	users := filesystemQuotaUserList{}
 	flags.Var(&users, "user", "configured normal user as username=UID (repeatable)")
 	if err := flags.Parse(args); err != nil {
@@ -514,7 +590,11 @@ func runFilesystemQuotaCollector(ctx context.Context, args []string, stderr io.W
 	if len(users) == 0 {
 		return errors.New("at least one --user username=UID is required")
 	}
-	for _, dataset := range []string{*homeDatasetPrefix, *sharedDataset} {
+	datasets := []string{*homeDatasetPrefix, *sharedDataset}
+	if *commonDataset != "" {
+		datasets = append(datasets, *commonDataset)
+	}
+	for _, dataset := range datasets {
 		if dataset == "" || filepath.IsAbs(dataset) || filepath.Clean(dataset) != dataset || !strings.Contains(dataset, "/") || strings.ContainsAny(dataset, "@#\\\x00\r\n\t ") || strings.HasPrefix(dataset, "-") {
 			return errors.New("dataset names must be clean pool/dataset names")
 		}
@@ -524,6 +604,7 @@ func runFilesystemQuotaCollector(ctx context.Context, args []string, stderr io.W
 		ZFSBin:            *zfsBin,
 		HomeDatasetPrefix: *homeDatasetPrefix,
 		SharedDataset:     *sharedDataset,
+		CommonDataset:     *commonDataset,
 		Users:             []quota.User(users),
 	})
 }

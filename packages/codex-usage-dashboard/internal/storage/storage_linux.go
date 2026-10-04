@@ -67,12 +67,50 @@ func Run(ctx context.Context, cfg Config) error {
 // Scan accepts any clean absolute fixture root; production publication and
 // the hub independently enforce the conventional account-owned root paths.
 func Scan(ctx context.Context, cfg Config) (model.StorageSnapshot, error) {
-	if cfg.Username == "" || len(cfg.Roots) == 0 || len(cfg.Roots) > model.MaxStorageRoots {
+	return scan(ctx, cfg, false)
+}
+
+// RunCommon measures only /common as a dedicated service account. Its peer UID
+// must be independently registered with the hub; normal account collectors
+// cannot publish host-level data. No elevated filesystem capability is needed.
+func RunCommon(ctx context.Context, cfg Config) error {
+	if cfg.SocketPath == "" || cfg.Username != "" {
+		return errors.New("common storage requires a socket and no account username")
+	}
+	if len(cfg.Roots) == 0 {
+		cfg.Roots = []RootConfig{{Label: "common", Path: "/common"}}
+	}
+	if len(cfg.Roots) != 1 || cfg.Roots[0].Label != "common" || cfg.Roots[0].Path != "/common" {
+		return errors.New("common storage root is outside host scope")
+	}
+	snapshot, err := ScanCommon(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if snapshot.Validate() != nil {
+		return errors.New("invalid common storage snapshot")
+	}
+	return publishSnapshot(ctx, cfg.SocketPath, snapshot)
+}
+
+// ScanCommon accepts clean fixture paths for tests; RunCommon and the receiving
+// hub both require /common. It shares all bounded metadata-only walker rules.
+func ScanCommon(ctx context.Context, cfg Config) (model.CommonStorageSnapshot, error) {
+	snapshot, err := scan(ctx, cfg, true)
+	if err != nil {
+		return model.CommonStorageSnapshot{}, err
+	}
+	return model.CommonStorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Scope: "common", ObservedAt: snapshot.ObservedAt, Roots: snapshot.Roots}, nil
+}
+
+func scan(ctx context.Context, cfg Config, common bool) (model.StorageSnapshot, error) {
+	if (!common && cfg.Username == "") || (common && cfg.Username != "") || len(cfg.Roots) == 0 || len(cfg.Roots) > model.MaxStorageRoots || (common && len(cfg.Roots) != 1) {
 		return model.StorageSnapshot{}, errors.New("storage account and roots are required")
 	}
 	labels := make(map[string]bool)
 	for _, root := range cfg.Roots {
-		if (root.Label != "home" && root.Label != "shared") || labels[root.Label] || !filepath.IsAbs(root.Path) || filepath.Clean(root.Path) != root.Path || root.Path == "/" {
+		validLabel := (common && root.Label == "common") || (!common && (root.Label == "home" || root.Label == "shared"))
+		if !validLabel || labels[root.Label] || !filepath.IsAbs(root.Path) || filepath.Clean(root.Path) != root.Path || root.Path == "/" {
 			return model.StorageSnapshot{}, errors.New("invalid storage root configuration")
 		}
 		labels[root.Label] = true
@@ -228,7 +266,7 @@ func (w *walker) walk(fd int, name, path string, depth int, stat syscall.Stat_t,
 			entryName := entry.Name()
 			w.remaining--
 			rw.root.Entries++
-			metadataFD, openErr := syscall.Openat(fd, entryName, openPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+			metadataFD, openErr := openWithinMount(fd, entryName, openPath|syscall.O_NOFOLLOW|syscall.O_CLOEXEC)
 			if openErr != nil {
 				rw.skip()
 				continue
@@ -255,7 +293,7 @@ func (w *walker) walk(fd int, name, path string, depth int, stat syscall.Stat_t,
 				if result.node != nil {
 					result.node.childCount++
 				}
-				childFD, childErr := syscall.Openat(fd, entryName, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+				childFD, childErr := openWithinMount(fd, entryName, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC)
 				if childErr != nil {
 					rw.skip()
 				} else {

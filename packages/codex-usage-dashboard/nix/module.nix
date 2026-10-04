@@ -209,6 +209,14 @@ let
       "--user"
       user
     ]) cfg.users
+    ++ lib.optionals cfg.storage.common.enable [
+      "--common-storage-user"
+      serviceUser
+    ]
+    ++ lib.optionals cfg.cleanup.enable [
+      "--cleanup-socket-dir"
+      "/run/codex-safe-cleanup"
+    ]
   );
 
   collectorCommand =
@@ -279,6 +287,10 @@ let
       cfg.storage.zfs.homeDatasetPrefix
       "--shared-dataset"
       cfg.storage.zfs.sharedDataset
+    ]
+    ++ lib.optionals cfg.storage.common.enable [
+      "--common-dataset"
+      cfg.storage.common.dataset
     ]
     ++ concatMap (user: [
       "--user"
@@ -374,6 +386,10 @@ let
         # Unlike the app-server collectors, these processes only stat directory
         # entries. They never launch Codex, read auth files, or write home data.
         ProtectHome = "tmpfs";
+        # RestrictSUIDSGID implicitly blocks openat2 even for O_PATH reads.
+        # These metadata-only workers cannot write homes, gain privileges or
+        # create usable SUID files: retain strict read-only binds and empty caps.
+        RestrictSUIDSGID = false;
         BindReadOnlyPaths = [
           (userHome user)
           "-/shared/${user}"
@@ -402,6 +418,67 @@ let
         RandomizedDelaySec = "2min";
         AccuracySec = "30s";
         Unit = "codex-storage-collector-${user}.service";
+      };
+    };
+
+  cleanupSocket =
+    user:
+    nameValuePair "codex-safe-cleanup-${user}" {
+      description = "On-demand safe uv cache cleanup socket for ${user}";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/codex-safe-cleanup/${user}.sock";
+        SocketUser = serviceUser;
+        SocketGroup = ingestGroup;
+        SocketMode = "0600";
+        DirectoryMode = "0710";
+        Accept = true;
+        MaxConnections = 1;
+        RemoveOnStop = true;
+      };
+    };
+
+  cleanupService =
+    user:
+    nameValuePair "codex-safe-cleanup-${user}@" {
+      description = "Safe locked uv cache pruning as ${user}";
+      serviceConfig = commonHardening // {
+        Type = "simple";
+        User = user;
+        ExecStart = escapeShellArgs [
+          dashboardBin
+          "cleanup-worker"
+          "--username"
+          user
+          "--allowed-user"
+          serviceUser
+          "--uv-bin"
+          "${cfg.cleanup.uvPackage}/bin/uv"
+        ];
+        StandardInput = "socket";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        UMask = "0077";
+        RemoveIPC = false;
+        ProtectHome = "tmpfs";
+        # Keep symlink entries visible for the worker's O_NOFOLLOW validation.
+        # Only its conventional cache subtree may be written, never projects.
+        BindReadOnlyPaths = [ (userHome user) ];
+        ReadWritePaths = [ "-${userHome user}/.cache/uv" ];
+        InaccessiblePaths = [
+          "-/common"
+          "-/shared"
+        ];
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        IPAddressDeny = "any";
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        CPUQuota = "20%";
+        MemoryMax = "256M";
+        RuntimeMaxSec = "100s";
+        TimeoutStopSec = "5s";
+        KillMode = "control-group";
       };
     };
 in
@@ -461,6 +538,19 @@ in
         default = "15min";
         description = "systemd timer interval between bounded account storage scans.";
       };
+      common = {
+        enable = mkEnableOption "read-only shared /common storage monitoring";
+        dataset = mkOption {
+          type = types.str;
+          default = "zroot/local/common";
+          description = "Fixed ZFS dataset mounted at /common; quota totals include snapshots and children.";
+        };
+        interval = mkOption {
+          type = types.str;
+          default = "1h";
+          description = "Interval between bounded low-priority common directory scans; ZFS totals refresh separately.";
+        };
+      };
       zfs = {
         enable = mkEnableOption "authoritative read-only ZFS usage and quota metadata";
         socket = mkOption {
@@ -483,6 +573,16 @@ in
           default = "1min";
           description = "Refresh interval for inexpensive ZFS metadata queries; this never walks directories.";
         };
+      };
+    };
+
+    cleanup = {
+      enable = mkEnableOption "confirmed on-demand unused uv cache pruning for normal users";
+      uvPackage = mkOption {
+        type = types.package;
+        default = pkgs.uv;
+        defaultText = lib.literalExpression "pkgs.uv";
+        description = "Administrator-selected immutable uv package used for cache prune, without force or CI flags.";
       };
     };
 
@@ -579,6 +679,31 @@ in
   config = mkIf cfg.enable (mkMerge [
     {
       assertions = [
+        {
+          assertion =
+            !cfg.storage.common.enable
+            || (cfg.storage.enable && cfg.storage.zfs.enable && cfg.storage.common.interval != "");
+          message = "Common monitoring requires storage/ZFS collection and a nonempty interval";
+        }
+        {
+          assertion =
+            !cfg.storage.common.enable
+            ||
+              builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(/[A-Za-z0-9_][A-Za-z0-9_.:-]*)+" cfg.storage.common.dataset
+              != null;
+          message = "Common monitoring requires a clean fixed ZFS dataset name";
+        }
+        {
+          assertion =
+            !cfg.cleanup.enable
+            || (
+              cfg.storage.enable
+              && builtins.all (
+                user: builtins.match "[a-z_][a-z0-9_-]{0,63}" user != null && userHome user == "/home/${user}"
+              ) storageUsers
+            );
+          message = "Safe cleanup requires storage collection and conventional normal-user home paths";
+        }
         {
           assertion = cfg.users != [ ];
           message = "services.codexUsageDashboard.users must not be empty";
@@ -769,9 +894,13 @@ in
       # The normal boot pass handles ordinary mounted homes. The ordered
       # preparation service below safely repeats these exact rules after any
       # host-specific dynamic per-user mounts have completed.
-      systemd.tmpfiles.rules = map (
-        user: "d ${codexHome user} 0700 ${user} ${userGroup user} -"
-      ) cfg.users;
+      systemd.tmpfiles.rules =
+        map (user: "d ${codexHome user} 0700 ${user} ${userGroup user} -") cfg.users
+        ++ lib.optionals cfg.cleanup.enable [ "d /run/codex-safe-cleanup 0710 root ${ingestGroup} -" ];
+
+      systemd.sockets = lib.optionalAttrs cfg.cleanup.enable (
+        builtins.listToAttrs (map cleanupSocket storageUsers)
+      );
 
       systemd.services = {
         ${homePreparationService} = {
@@ -878,12 +1007,62 @@ in
             TimeoutStartSec = "45s";
           };
         };
+      }
+      // lib.optionalAttrs cfg.cleanup.enable (builtins.listToAttrs (map cleanupService storageUsers))
+      // lib.optionalAttrs cfg.storage.common.enable {
+        codex-common-storage-collector = {
+          description = "Read-only bounded /common directory metadata collector";
+          after = [ "codex-usage-dashboard.service" ];
+          requires = [ "codex-usage-dashboard.service" ];
+          partOf = [ "codex-usage-dashboard.service" ];
+          serviceConfig = commonHardening // {
+            Type = "oneshot";
+            User = serviceUser;
+            ExecStart = escapeShellArgs [
+              dashboardBin
+              "common-storage-collector"
+              "--socket"
+              cfg.storage.socket
+              "--scan-timeout"
+              "20s"
+              "--max-entries"
+              "250000"
+            ];
+            ProtectHome = true;
+            InaccessiblePaths = [ "-/shared" ];
+            BindReadOnlyPaths = [ "/common" ];
+            # Required for openat2's no-mount-crossing metadata opens.
+            RestrictSUIDSGID = false;
+            RestrictAddressFamilies = [ "AF_UNIX" ];
+            IPAddressDeny = "any";
+            UMask = "0077";
+            Nice = 19;
+            IOSchedulingClass = "idle";
+            CPUQuota = "20%";
+            MemoryMax = "256M";
+            TimeoutStartSec = "45s";
+          };
+        };
       };
 
       systemd.timers =
         lib.optionalAttrs cfg.storage.enable (
           builtins.listToAttrs (lib.imap0 storageCollectorTimer storageUsers)
         )
+        // lib.optionalAttrs cfg.storage.common.enable {
+          codex-common-storage-collector = {
+            description = "Periodically refresh /common directory estimates";
+            wantedBy = [ "timers.target" ];
+            partOf = [ "codex-usage-dashboard.service" ];
+            timerConfig = {
+              OnActiveSec = "5min";
+              OnUnitInactiveSec = cfg.storage.common.interval;
+              RandomizedDelaySec = "5min";
+              AccuracySec = "1min";
+              Unit = "codex-common-storage-collector.service";
+            };
+          };
+        }
         // lib.optionalAttrs cfg.storage.zfs.enable {
           codex-filesystem-quota-collector = {
             description = "Periodically refresh authoritative ZFS account quota metadata";

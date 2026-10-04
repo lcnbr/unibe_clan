@@ -66,39 +66,46 @@ func (s FilesystemQuotaSnapshot) Validate() error {
 			return errors.New("cross-user filesystem quota dataset")
 		}
 		labels[root.Label] = true
-		for _, number := range []*int64{root.UsedBytes, root.QuotaBytes, root.AvailableBytes, root.FilesystemAvailableBytes} {
-			if number != nil && !storageNumbersValid(*number) {
-				return errors.New("invalid filesystem quota number")
-			}
+		if err := validateFilesystemQuotaRoot(root); err != nil {
+			return err
 		}
-		if root.State == "unavailable" {
-			if root.UsedBytes != nil || root.QuotaBytes != nil || root.AvailableBytes != nil || root.FilesystemAvailableBytes != nil || root.QuotaKind != "none" {
-				return errors.New("unavailable filesystem quota contains observations")
-			}
-			continue
+	}
+	return nil
+}
+
+func validateFilesystemQuotaRoot(root FilesystemQuotaRoot) error {
+	for _, number := range []*int64{root.UsedBytes, root.QuotaBytes, root.AvailableBytes, root.FilesystemAvailableBytes} {
+		if number != nil && !storageNumbersValid(*number) {
+			return errors.New("invalid filesystem quota number")
 		}
-		if root.State != "ok" || root.UsedBytes == nil || root.AvailableBytes == nil || root.FilesystemAvailableBytes == nil {
-			return errors.New("invalid filesystem quota state")
+	}
+	if root.State == "unavailable" {
+		if root.UsedBytes != nil || root.QuotaBytes != nil || root.AvailableBytes != nil || root.FilesystemAvailableBytes != nil || root.QuotaKind != "none" {
+			return errors.New("unavailable filesystem quota contains observations")
 		}
-		switch root.QuotaKind {
-		case "none":
-			if root.QuotaBytes != nil {
-				return errors.New("unlimited filesystem quota has a limit")
-			}
-		case "refquota", "quota":
-			if root.Scope != "dataset" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
-				return errors.New("invalid dataset quota limit")
-			}
-		case "userquota":
-			if root.Scope != "user" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
-				return errors.New("invalid user quota limit")
-			}
-		default:
-			return errors.New("unknown filesystem quota kind")
+		return nil
+	}
+	if root.State != "ok" || root.UsedBytes == nil || root.AvailableBytes == nil || root.FilesystemAvailableBytes == nil {
+		return errors.New("invalid filesystem quota state")
+	}
+	switch root.QuotaKind {
+	case "none":
+		if root.QuotaBytes != nil {
+			return errors.New("unlimited filesystem quota has a limit")
 		}
-		if *root.AvailableBytes > *root.FilesystemAvailableBytes {
-			return errors.New("filesystem quota availability exceeds filesystem availability")
+	case "refquota", "quota":
+		if root.Scope != "dataset" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
+			return errors.New("invalid dataset quota limit")
 		}
+	case "userquota":
+		if root.Scope != "user" || root.QuotaBytes == nil || *root.QuotaBytes == 0 {
+			return errors.New("invalid user quota limit")
+		}
+	default:
+		return errors.New("unknown filesystem quota kind")
+	}
+	if *root.AvailableBytes > *root.FilesystemAvailableBytes {
+		return errors.New("filesystem quota availability exceeds filesystem availability")
 	}
 	return nil
 }

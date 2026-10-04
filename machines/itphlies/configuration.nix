@@ -118,6 +118,8 @@ in {
   # Directory estimates are bounded; ZFS metadata provides the authoritative
   # home refquota and shared per-UID usage without scanning user files.
   services.codexUsageDashboard.storage.zfs.enable = true;
+  services.codexUsageDashboard.storage.common.enable = true;
+  services.codexUsageDashboard.cleanup.enable = true;
 
   services.codexUsageDashboard.codexVersionTargets = {
     "/nix/store/al1ya5a2myhlvrwrgsiws3gyr621wa32-codex-0.149.0/bin/codex" = "0.149.0";

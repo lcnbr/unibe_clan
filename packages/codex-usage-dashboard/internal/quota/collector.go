@@ -36,6 +36,7 @@ type Config struct {
 	ZFSBin            string
 	HomeDatasetPrefix string
 	SharedDataset     string
+	CommonDataset     string
 	Users             []User
 }
 
@@ -48,6 +49,9 @@ func (cfg Config) validate() error {
 	}
 	if !model.ValidZFSDataset(cfg.HomeDatasetPrefix) || !model.ValidZFSDataset(cfg.SharedDataset) || len(cfg.Users) == 0 || len(cfg.Users) > maxUsers {
 		return errors.New("invalid quota collector datasets or users")
+	}
+	if cfg.CommonDataset != "" && !model.ValidZFSDataset(cfg.CommonDataset) {
+		return errors.New("invalid common quota dataset")
 	}
 	names, uids := make(map[string]bool), make(map[uint32]bool)
 	for _, user := range cfg.Users {
@@ -81,10 +85,35 @@ func Run(ctx context.Context, cfg Config) error {
 			return bounded.Err()
 		}
 	}
+	if cfg.CommonDataset != "" {
+		if err := publishSnapshot(bounded, cfg.SocketPath, collectCommon(bounded, cfg, queryZFS)); err != nil {
+			failed = true
+		}
+	}
 	if failed {
 		return errPublish
 	}
 	return nil
+}
+
+// The common query is independent of directory enumeration and never opens
+// /common. Configuration fixes the dataset; input cannot choose properties.
+func collectCommon(ctx context.Context, cfg Config, query zfsQuery) model.CommonFilesystemQuotaSnapshot {
+	root := unavailableRoot("common", "/common", cfg.CommonDataset, "dataset")
+	properties, err := queryBounded(ctx, query, cfg.ZFSBin, cfg.CommonDataset, []string{"referenced", "used", "refquota", "quota", "available"}, nil)
+	if err == nil {
+		if observed, queryErr := datasetRoot("common", "/common", cfg.CommonDataset, properties); queryErr == nil {
+			// Unlike an account home with a refquota, common is host storage.
+			// Include snapshots/children in unlimited dataset capacity usage.
+			if observed.QuotaKind == "none" {
+				observed.UsedBytes, queryErr = propertyBytes(properties, "used", false)
+			}
+			if queryErr == nil {
+				root = observed
+			}
+		}
+	}
+	return model.CommonFilesystemQuotaSnapshot{SchemaVersion: model.FilesystemQuotaSchemaVersion, Scope: "common", ObservedAt: time.Now().UTC(), Roots: []model.FilesystemQuotaRoot{root}}
 }
 
 type zfsQuery func(context.Context, string, string, []string, *uint32) (map[string]string, error)
@@ -136,7 +165,11 @@ func unavailableRoot(label, path, dataset, scope string) model.FilesystemQuotaRo
 }
 
 func homeRoot(username, dataset string, properties map[string]string) (model.FilesystemQuotaRoot, error) {
-	root := unavailableRoot("home", "/home/"+username, dataset, "dataset")
+	return datasetRoot("home", "/home/"+username, dataset, properties)
+}
+
+func datasetRoot(label, path, dataset string, properties map[string]string) (model.FilesystemQuotaRoot, error) {
+	root := unavailableRoot(label, path, dataset, "dataset")
 	referenced, err := propertyBytes(properties, "referenced", false)
 	if err != nil {
 		return root, err

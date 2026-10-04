@@ -92,22 +92,25 @@ type Hub struct {
 	applyMu sync.Mutex
 	mu      sync.RWMutex
 
-	order           []string
-	byUID           map[uint32]string
-	entries         map[string]entry
-	expectedAnchors map[string]string
-	expectedEmails  map[string]string
-	staleAfter      time.Duration
-	now             func() time.Time
-	demo            bool
-	revision        uint64
-	nextSubID       uint64
-	subs            map[uint64]chan model.StatusResponse
-	history         *usagehistory.Tracker
-	historyObserved map[string]historySourceState
-	activitySource  func() []ActivityRef
-	storage         map[string]storageObservation
-	filesystemQuota map[string]filesystemQuotaObservation
+	order                 []string
+	byUID                 map[uint32]string
+	entries               map[string]entry
+	expectedAnchors       map[string]string
+	expectedEmails        map[string]string
+	staleAfter            time.Duration
+	now                   func() time.Time
+	demo                  bool
+	revision              uint64
+	nextSubID             uint64
+	subs                  map[uint64]chan model.StatusResponse
+	history               *usagehistory.Tracker
+	historyObserved       map[string]historySourceState
+	activitySource        func() []ActivityRef
+	storage               map[string]storageObservation
+	filesystemQuota       map[string]filesystemQuotaObservation
+	commonStorageUID      *uint32
+	commonStorage         *commonStorageObservation
+	commonFilesystemQuota *commonFilesystemQuotaObservation
 }
 
 func New(identities []Identity, staleAfter time.Duration) (*Hub, error) {
@@ -1243,6 +1246,7 @@ func (h *Hub) SeedDemo() {
 			}
 		}
 	}
+	h.seedCommonStorageDemo(base)
 }
 
 func cloneTime(value *time.Time) *time.Time {

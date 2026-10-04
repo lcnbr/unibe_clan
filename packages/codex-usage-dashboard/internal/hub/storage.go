@@ -7,7 +7,13 @@ import (
 	"codex-usage-dashboard/internal/model"
 )
 
-const storageStaleAfter = 35 * time.Minute
+const (
+	storageStaleAfter = 35 * time.Minute
+	// /common is deliberately scanned hourly with five minutes of timer jitter
+	// to bound work on the multi-terabyte host dataset. Account scans remain
+	// every fifteen minutes and retain their independent freshness threshold.
+	commonStorageStaleAfter = 2 * time.Hour
+)
 
 type storageObservation struct {
 	snapshot model.StorageSnapshot
@@ -26,10 +32,61 @@ type StorageUserStatus struct {
 }
 
 type StorageResponse struct {
-	SchemaVersion int                 `json:"schemaVersion"`
-	GeneratedAt   time.Time           `json:"generatedAt"`
-	Demo          bool                `json:"demo,omitempty"`
-	Users         []StorageUserStatus `json:"users"`
+	SchemaVersion int                  `json:"schemaVersion"`
+	GeneratedAt   time.Time            `json:"generatedAt"`
+	Demo          bool                 `json:"demo,omitempty"`
+	Users         []StorageUserStatus  `json:"users"`
+	Common        *CommonStorageStatus `json:"common,omitempty"`
+}
+
+type commonStorageObservation struct {
+	snapshot model.CommonStorageSnapshot
+	seenAt   time.Time
+}
+
+type CommonStorageStatus struct {
+	Path            string                               `json:"path"`
+	Storage         *model.CommonStorageSnapshot         `json:"storage,omitempty"`
+	FilesystemQuota *model.CommonFilesystemQuotaSnapshot `json:"filesystemQuota,omitempty"`
+	Stale           bool                                 `json:"stale"`
+	QuotaStale      bool                                 `json:"quotaStale"`
+	LastSeenAt      *time.Time                           `json:"lastSeenAt,omitempty"`
+}
+
+// SetCommonStorageUID registers a dedicated, non-account scanner before the
+// server starts. It cannot make an ordinary account authoritative for /common.
+func (h *Hub) SetCommonStorageUID(uid uint32) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if uid == 0 || h.commonStorageUID != nil {
+		return errors.New("invalid or duplicate common storage scanner UID")
+	}
+	if _, account := h.byUID[uid]; account {
+		return errors.New("common storage scanner must be a dedicated service UID")
+	}
+	copy := uid
+	h.commonStorageUID = &copy
+	return nil
+}
+
+func (h *Hub) ApplyCommonStorage(uid uint32, snapshot model.CommonStorageSnapshot) error {
+	if snapshot.Validate() != nil {
+		return errors.New("invalid common storage snapshot")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.commonStorageUID == nil || *h.commonStorageUID != uid {
+		return errors.New("common storage peer identity mismatch")
+	}
+	now := h.now().UTC()
+	if snapshot.ObservedAt.After(now.Add(5*time.Minute)) || snapshot.ObservedAt.Before(now.Add(-24*time.Hour)) {
+		return errors.New("common storage timestamp outside allowed range")
+	}
+	if h.commonStorage != nil && snapshot.ObservedAt.Before(h.commonStorage.snapshot.ObservedAt) {
+		return errors.New("out-of-order common storage snapshot")
+	}
+	h.commonStorage = &commonStorageObservation{snapshot: cloneCommonStorageSnapshot(snapshot), seenAt: now}
+	return nil
 }
 
 // ApplyStorage authenticates the independent filesystem observation to the
@@ -99,7 +156,28 @@ func (h *Hub) StorageStatus() StorageResponse {
 		}
 		response.Users = append(response.Users, user)
 	}
+	if h.commonStorageUID != nil || h.commonStorage != nil || h.commonFilesystemQuota != nil {
+		common := &CommonStorageStatus{Path: "/common", Stale: true, QuotaStale: true}
+		if h.commonStorage != nil {
+			copied := cloneCommonStorageSnapshot(h.commonStorage.snapshot)
+			seenAt := h.commonStorage.seenAt
+			common.Storage, common.LastSeenAt = &copied, &seenAt
+			common.Stale = now.Sub(seenAt) > commonStorageStaleAfter || now.Sub(copied.ObservedAt) > commonStorageStaleAfter
+		}
+		if h.commonFilesystemQuota != nil {
+			copied := cloneCommonFilesystemQuotaSnapshot(h.commonFilesystemQuota.snapshot)
+			common.FilesystemQuota = &copied
+			common.QuotaStale = now.Sub(h.commonFilesystemQuota.seenAt) > filesystemQuotaStaleAfter || now.Sub(copied.ObservedAt) > filesystemQuotaStaleAfter
+		}
+		response.Common = common
+	}
 	return response
+}
+
+func cloneCommonStorageSnapshot(snapshot model.CommonStorageSnapshot) model.CommonStorageSnapshot {
+	copy := snapshot
+	copy.Roots = cloneStorageSnapshot(model.StorageSnapshot{Roots: snapshot.Roots}).Roots
+	return copy
 }
 
 func cloneStorageSnapshot(snapshot model.StorageSnapshot) model.StorageSnapshot {
@@ -119,6 +197,28 @@ func cloneStorageDirectories(directories []model.StorageDirectory) []model.Stora
 		copy[i].Directories = cloneStorageDirectories(directory.Directories)
 	}
 	return copy
+}
+
+func (h *Hub) seedCommonStorageDemo(observedAt time.Time) {
+	const gib = int64(1 << 30)
+	snapshot := model.CommonStorageSnapshot{SchemaVersion: 1, Scope: "common", ObservedAt: observedAt,
+		Roots: []model.StorageRoot{{Label: "common", Path: "/common", State: "partial", Complete: false,
+			AllocatedBytes: 4096 * gib, ApparentBytes: 8192 * gib, Entries: 250000, SkippedEntries: 1, ScanLimit: "entry_limit",
+			Directories: []model.StorageDirectory{
+				{Name: "dev", Path: "dev", AllocatedBytes: 3072 * gib, ApparentBytes: 6144 * gib},
+				{Name: "ben", Path: "ben", AllocatedBytes: 512 * gib, ApparentBytes: 1024 * gib},
+				{Name: "nix", Path: "nix", AllocatedBytes: 256 * gib, ApparentBytes: 512 * gib},
+			}}},
+	}
+	// SeedDemo is an explicit synthetic preview operation, not a live scan or
+	// peer authorization change. It never grants an inventory account access.
+	h.mu.Lock()
+	h.commonStorage = &commonStorageObservation{snapshot: cloneCommonStorageSnapshot(snapshot), seenAt: h.now().UTC()}
+	h.mu.Unlock()
+	used, free := int64(5120*gib), int64(6144*gib)
+	_ = h.ApplyCommonFilesystemQuota(0, model.CommonFilesystemQuotaSnapshot{SchemaVersion: 1, Scope: "common", ObservedAt: observedAt,
+		Roots: []model.FilesystemQuotaRoot{{Label: "common", Path: "/common", State: "ok", Dataset: "demo/common", Scope: "dataset", UsedBytes: &used, AvailableBytes: &free, FilesystemAvailableBytes: &free, QuotaKind: "none"}},
+	})
 }
 
 // Preview fixtures are synthetic; enabling demo never scans a user's files.

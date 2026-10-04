@@ -17,6 +17,10 @@ const maxPayload = 256 << 10
 var errPublish = errors.New("storage publish failed")
 
 func publish(ctx context.Context, socketPath string, snapshot model.StorageSnapshot) error {
+	return publishSnapshot(ctx, socketPath, snapshot)
+}
+
+func publishSnapshot(ctx context.Context, socketPath string, snapshot any) error {
 	payload, err := json.Marshal(snapshot)
 	if err != nil || len(payload)+1 > maxPayload {
 		return errPublish

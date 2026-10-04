@@ -33,6 +33,7 @@ const storageTab = document.getElementById("storage-tab");
 const capacityPanel = document.getElementById("capacity-panel");
 const storagePanel = document.getElementById("storage-panel");
 const storageUsersRoot = document.getElementById("storage-users");
+const storageCommonRoot = document.getElementById("storage-common");
 const storageCount = document.getElementById("storage-count");
 const storageSearch = document.getElementById("storage-search");
 const storageRefresh = document.getElementById("storage-refresh");
@@ -62,6 +63,14 @@ let activeDashboardTab = "capacity";
 let storageStatus = null;
 let storageRequestPending = false;
 const storageDisclosureState = new Map();
+let cleanupStatus = null;
+let cleanupRequestPending = false;
+let cleanupMutationRevision = 0;
+let cleanupStatusUnavailable = false;
+let cleanupCooldownPending = false;
+const cleanupPendingUsers = new Set();
+const cleanupUncertainUsers = new Set();
+const cleanupErrors = new Map();
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -1556,7 +1565,7 @@ function storageDisclosure(key, className, open = false) {
   details.dataset.storageKey = key;
   details.open = storageDisclosureState.has(key) ? storageDisclosureState.get(key) : open;
   details.addEventListener("toggle", () => {
-    if (storageUsersRoot.contains(details)) {
+    if (storageUsersRoot.contains(details) || storageCommonRoot.contains(details)) {
       storageDisclosureState.set(key, details.open);
     }
   });
@@ -1627,8 +1636,8 @@ function renderFilesystemQuota(user, label) {
   return wrapper;
 }
 
-function renderStorageScanFreshness(user, totals) {
-  const stale = storageLogic.isStale(user);
+function renderStorageScanFreshness(user, totals, common = false) {
+  const stale = storageLogic.isStale(user, Date.now(), (common ? 120 : 35) * 60 * 1000);
   const freshness = node("span", "storage-freshness storage-scan-freshness");
   let badgeText = !user.storage ? "Awaiting scan" : totals.knownRoots === 0 ? "Scan unavailable"
     : totals.partial ? "Partial scan" : "Complete scan";
@@ -1715,6 +1724,145 @@ function renderStorageRoot(user, root) {
   return wrapper;
 }
 
+function renderStorageCommon() {
+  const common = storageStatus && storageStatus.common;
+  const quota = storageLogic.commonQuotaRoot(common);
+  const root = storageLogic.commonRoot(common);
+  const wrapper = storageDisclosure(storageKey("host", "common"), "storage-user storage-common-card", true);
+  const summary = node("summary", "storage-user-summary");
+  const identity = node("span", "storage-user-identity");
+  identity.append(node("span", "storage-username", "/common · host storage"),
+    node("span", "storage-account", "Shared across accounts · read-only"));
+  const stale = storageLogic.quotaIsStale(common);
+  const known = storageLogic.quotaMeasurement(quota, "usedBytes") !== null;
+  const freshness = node("span", "storage-freshness");
+  freshness.append(node("span", `status-pill${stale || !known ? " warning" : ""}`,
+    !known ? "Awaiting accounting" : stale ? "Stale accounting" : "ZFS accounting"),
+    storageObserved(common && common.filesystemQuota && common.filesystemQuota.observedAt, "No quota report"));
+  summary.append(identity, storageMetric("Dataset used", storageLogic.quotaMeasurement(quota, "usedBytes")),
+    storageTextMetric("Dataset quota", storageLogic.quotaLimitText(quota)),
+    storageMetric(storageLogic.quotaUnlimited(quota) ? "Filesystem free" : "Available", storageLogic.quotaFree(quota)), freshness);
+  wrapper.append(summary);
+  const content = node("div", "storage-user-content");
+  content.append(node("p", "storage-root-meta", "Authoritative ZFS dataset usage includes snapshots and child datasets; directory estimates below measure the live tree only. This is not a per-user quota. Shared filesystem free space is not reserved for this directory and is never added to account totals. No cleanup action is available here."));
+  if (quota && typeof quota.dataset === "string") content.append(node("p", "storage-quota-dataset", `Dataset: ${quota.dataset}`));
+  const heading = node("div", "storage-breakdown-heading");
+  const totals = { knownRoots: root && storageLogic.rootMeasurement(root, "allocatedBytes") !== null ? 1 : 0,
+    partial: !root || root.state !== "ok" || root.complete !== true };
+  heading.append(node("h3", "storage-breakdown-title", "Directory breakdown · estimates"), renderStorageScanFreshness(common || {}, totals, true));
+  content.append(heading);
+  if (root) content.append(renderStorageRoot({ username: "host" }, root));
+  else content.append(node("p", "storage-empty", "No /common directory report has been saved yet. Its size is unknown, not zero."));
+  wrapper.append(content);
+  storageCommonRoot.replaceChildren(wrapper);
+}
+
+function renderUserCleanup(user) {
+  const wrapper = node("section", "storage-cleanup");
+  const action = storageLogic.cleanupAction(cleanupStatus, user.username);
+  const pending = cleanupPendingUsers.has(user.username) || cleanupUncertainUsers.has(user.username);
+  const demo = Boolean(storageStatus && storageStatus.demo);
+  const button = node("button", "quiet-button storage-cleanup-button", pending || action && action.state === "running"
+    ? "Pruning uv cache…" : "Safe cleanup · uv cache");
+  button.type = "button";
+  button.dataset.cleanupUser = user.username;
+  button.setAttribute("aria-label", `Prune unused uv cache entries for ${user.username}`);
+  button.disabled = cleanupStatusUnavailable || !storageLogic.cleanupAvailable(cleanupStatus, user.username, demo, pending);
+  button.addEventListener("click", () => startUserCleanup(user.username));
+  const status = node("p", "storage-cleanup-status");
+  status.setAttribute("role", "status");
+  const cooldown = storageLogic.cleanupCooldown(action);
+  if (cooldown > 0) cleanupCooldownPending = true;
+  status.textContent = demo ? "Cleanup is disabled for preview data."
+    : pending ? "Checking cleanup progress; apps will not be stopped."
+    : action && action.state === "running" ? storageLogic.cleanupStateText(action)
+    : cleanupStatusUnavailable ? "Cleanup availability could not be loaded. Checking again shortly."
+    : cleanupErrors.has(user.username) ? cleanupErrors.get(user.username)
+    : !cleanupStatus ? "Loading cleanup availability…"
+    : !cleanupStatus.enabled ? "Cleanup is disabled on this host."
+    : `${storageLogic.cleanupStateText(action)}${cooldown > 0 && action && action.state !== "running" ? ` Retry in ${cooldown}s.` : ""}`;
+  wrapper.append(button, status, node("p", "storage-cleanup-scope", "Unused uv cache only. Cached environments may be rebuilt later. Project files, local virtual environments, build targets and history stay untouched; busy caches are skipped."));
+  return wrapper;
+}
+
+async function fetchCleanup() {
+  if (cleanupRequestPending || !storageStatus || storageStatus.demo || activeDashboardTab !== "storage" || document.hidden) return;
+  cleanupRequestPending = true;
+  const revision = cleanupMutationRevision;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch("/api/v1/cleanup", { cache: "no-store", credentials: "same-origin", mode: "same-origin",
+      headers: { Accept: "application/json" }, signal: controller.signal });
+    if (!response.ok) throw new Error("cleanup status failed");
+    const snapshot = await response.json();
+    if (!storageLogic.validCleanupSnapshot(snapshot)) throw new Error("invalid cleanup status");
+    // A status response that raced a submitted mutation may predate the accepted action.
+    if (revision !== cleanupMutationRevision) return;
+    const completed = cleanupStatus && cleanupStatus.actions.some((previous) => previous.state === "running" &&
+      snapshot.actions.some((action) => action.username === previous.username && action.state !== "running"));
+    cleanupStatus = snapshot;
+    cleanupStatusUnavailable = false;
+    cleanupUncertainUsers.forEach((username) => cleanupErrors.delete(username));
+    cleanupUncertainUsers.clear();
+    renderStorage();
+    if (completed) fetchStorage();
+  } catch {
+    // Preserve a running/uncertain state on network failure rather than offering a duplicate action.
+    cleanupStatusUnavailable = true;
+    renderStorage();
+  } finally {
+    window.clearTimeout(timeout);
+    cleanupRequestPending = false;
+  }
+}
+
+async function startUserCleanup(username) {
+  const pending = cleanupPendingUsers.has(username) || cleanupUncertainUsers.has(username);
+  if (cleanupStatusUnavailable || !storageLogic.cleanupAvailable(cleanupStatus, username, Boolean(storageStatus && storageStatus.demo), pending) ||
+    !storageStatus.users.some((user) => user.username === username)) return;
+  const request = storageLogic.cleanupRequest(username);
+  if (!request || !window.confirm(`Prune unused uv cache entries for ${username}?\n\nOnly this user's uv cache is pruned. Cached environments may be recreated later. Project files, local virtual environments, build targets and history are untouched. Busy caches are skipped; no apps are stopped.`)) return;
+  cleanupPendingUsers.add(username);
+  cleanupMutationRevision += 1;
+  cleanupErrors.delete(username);
+  renderStorage();
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(request.url, { ...request.options, signal: controller.signal });
+    if (!response.ok) {
+      cleanupErrors.set(username, response.status === 429 || response.status === 409
+        ? "Cleanup is rate-limited or the workers are busy. Try again in a minute."
+        : "Cleanup request was not accepted. No apps were stopped.");
+      return;
+    }
+    const action = await response.json();
+    if (!storageLogic.validCleanupAction(action) || action.username !== username) throw new Error("invalid cleanup action");
+    cleanupStatus = { ...cleanupStatus, actions: cleanupStatus.actions.filter((entry) => entry.username !== username).concat(action) };
+    screenReaderStatus.textContent = `uv cache cleanup started for ${username}.`;
+  } catch {
+    cleanupUncertainUsers.add(username);
+    cleanupErrors.set(username, "Request status unknown. Checking the server before allowing another cleanup.");
+  } finally {
+    window.clearTimeout(timeout);
+    cleanupMutationRevision += 1;
+    cleanupPendingUsers.delete(username);
+    renderStorage();
+    fetchCleanup();
+  }
+}
+
+function pollCleanup() {
+  if (activeDashboardTab !== "storage" || document.hidden || storageStatus && storageStatus.demo) return;
+  if (cleanupStatusUnavailable || cleanupUncertainUsers.size || cleanupStatus && cleanupStatus.actions.some((action) =>
+    action.state === "running" || storageLogic.cleanupCooldown(action) > 0)) fetchCleanup();
+  else if (cleanupCooldownPending) {
+    cleanupCooldownPending = false;
+    renderStorage();
+  }
+}
+
 function renderStorageUser(user) {
   const totals = storageLogic.userTotals(user);
   const homeQuota = storageLogic.quotaRoot(user, "home");
@@ -1742,6 +1890,7 @@ function renderStorageUser(user) {
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
   if (user.role === "anchor") content.append(node("p", "storage-root-meta", "Tracker-only account"));
+  content.append(renderUserCleanup(user));
   const quotaRoots = node("div", "storage-quota-roots");
   quotaRoots.append(renderFilesystemQuota(user, "home"), renderFilesystemQuota(user, "shared"));
   content.append(quotaRoots);
@@ -1763,12 +1912,14 @@ function renderStorageUser(user) {
 
 function renderStorage() {
   if (!storageStatus) return;
-  storageUsersRoot.querySelectorAll("details[data-storage-key]").forEach((details) => {
+  [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")].forEach((details) => {
     storageDisclosureState.set(details.dataset.storageKey, details.open);
   });
   const focused = document.activeElement;
   const focusedKey = focused && focused.tagName === "SUMMARY" && focused.parentElement
     ? focused.parentElement.dataset.storageKey : null;
+  const focusedCleanupUser = focused && focused.dataset ? focused.dataset.cleanupUser : null;
+  renderStorageCommon();
   const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value);
   const fragment = document.createDocumentFragment();
   users.forEach((user) => fragment.append(renderStorageUser(user)));
@@ -1779,9 +1930,14 @@ function renderStorage() {
   storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest home ZFS usage first`;
   storageDemoBanner.hidden = !storageStatus.demo;
   if (focusedKey) {
-    const target = Array.from(storageUsersRoot.querySelectorAll("details[data-storage-key]"))
+    const target = [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")]
       .find((details) => details.dataset.storageKey === focusedKey);
     if (target) target.querySelector("summary").focus({ preventScroll: true });
+  } else if (focusedCleanupUser) {
+    const target = Array.from(storageUsersRoot.querySelectorAll("button[data-cleanup-user]"))
+      .find((button) => button.dataset.cleanupUser === focusedCleanupUser);
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+    else if (target) target.closest("details.storage-user").querySelector("summary").focus({ preventScroll: true });
   }
 }
 
@@ -1803,6 +1959,7 @@ async function fetchStorage() {
     if (!storageLogic.validSnapshot(snapshot)) throw new Error("invalid storage snapshot");
     if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
     renderStorage();
+    fetchCleanup();
     storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ZFS accounting and scans refresh independently`;
   } catch {
     storageRequestStatus.textContent = storageStatus
@@ -1936,3 +2093,4 @@ window.setInterval(updateClockText, 1000);
 window.setInterval(fetchStatus, 60000);
 window.setInterval(fetchHistory, 60000);
 window.setInterval(fetchStorage, 60000);
+window.setInterval(pollCleanup, 3000);

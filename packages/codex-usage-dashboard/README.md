@@ -56,7 +56,7 @@ with staggered startup and random jitter. Each account has a 20-second total
 scan deadline, split equally between its roots; each root has an independent
 250,000-entry cap so home cannot exhaust shared's entry budget. Scans run at low
 CPU/I/O priority and read only inode metadata. They
-does not open file contents, follow symbolic links, traverse other filesystems,
+do not open file contents, follow symbolic links, traverse nested mounts (including bind mounts),
 or inspect `/common` or `/nix/store`. Inaccessible, changing, cross-device or
 limit-truncated trees are explicitly partial lower bounds; an unavailable root
 or a collector that has not reported is not treated as an empty directory.
@@ -64,6 +64,11 @@ Entry/time limits are labelled explicitly; unvisited roots are Unknown. On
 partial scans, the largest directory means the largest measured directory,
 not proof that an unvisited directory is smaller.
 Snapshots older than 35 minutes are marked stale.
+The metadata scanners explicitly disable `RestrictSUIDSGID`, because systemd
+otherwise blocks even read-only `openat2` calls. Strict read-only mounts, empty
+capabilities and `NoNewPrivileges` remain enabled; cleanup workers retain the
+SUID restriction. The scan's mount-boundary protection must not silently fall
+back to ordinary directory opens.
 
 Allocated bytes are the sum of inode `st_blocks * 512`, with hard links counted
 once within each scanned root. Apparent bytes are logical lengths; sparse files
@@ -85,6 +90,49 @@ cached read-only endpoint. Selecting or refreshing the Storage tab never starts
 a filesystem walk or accepts arbitrary paths. Directory names are displayed as
 text, not HTML. The existing private tailnet route and authenticated public proxy
 access controls also apply to storage metadata.
+
+### Safe cleanup and common storage
+
+When explicitly enabled with `cleanup.enable`, each normal user has a confirmed
+**Prune unused uv cache** button. It runs only `uv cache prune --no-config --offline`
+against that account's conventional `/home/<user>/.cache/uv`; no caller can supply
+a path or command. Project files, local virtual environments, build targets,
+Cargo caches, and Codex history are untouched. uv may remove unused centralized
+cached project environments, which it recreates when needed. No `--force`,
+`--ci`, general-purpose recursive deletion, app stopping, or session restart is
+available. A busy uv lock times out after five seconds and is reported as busy.
+
+The HTTP action requires exact same-origin JSON with an explicit intent header.
+GET never mutates storage. Only administrator-configured users are accepted,
+with at most two running requests and a one-minute per-user cooldown. The public
+proxy retains authentication and forwards only the specific intent/origin headers,
+never passwords, cookies, or claimed user identities. Anyone authorized to view
+the shared dashboard can request this narrow action for its configured users.
+
+systemd activates a worker only on demand, as the target account, through a
+dashboard-owned mode-0600 socket. Unix peer credentials permit only the dashboard
+service UID. The worker validates ownership/no-symlink cache ancestry, pins the
+cache directory descriptor, cannot access other homes, has no capabilities or
+network, and can write only that cache subtree. Work is bounded to 90 seconds,
+256 MiB and 20% CPU. Only safe outcome messages are returned, not raw cache output.
+Storage counters refresh on their normal schedule; no automatic cleanup runs.
+
+`storage.common.enable` adds a separate read-only `/common` section. Its fixed
+dataset (default `zroot/local/common`) provides cheap authoritative used/free/quota
+counters every minute; used space includes snapshots and child datasets, unlike
+the live-file directory estimate. An unprivileged, metadata-only scanner runs
+hourly (stale after two hours) with a 20-second/250,000-entry bound and the same no-symlink/no-mount-crossing
+rules. It never receives a cleanup button and cannot alter `/common`.
+
+Removing the entry cap alone does not remove the time or memory limits. In the
+October 2026 host sample, every incomplete account scan reached its ten-second
+root deadline, none its entry cap. The secure walker inspected roughly 8–20k
+entries/second at the 20% CPU limit: extrapolated one-million-entry scans take
+50–125 seconds, while ten million could take 8–21 minutes. The inode deduplication
+map alone can require about 28–55 MiB per million entries, before directory and
+GC overhead. Keep recurring scans bounded; fuller coverage should use a separately
+requested low-priority deep scan rather than unbounded walks. ZFS quota totals
+are exact independently of directory-scan limits.
 
 ### Capacity
 
@@ -483,7 +531,7 @@ Do not substitute a generic `nixos-rebuild --rollback`; it may select a
 different older generation.
 
 Both routes create the dedicated `codex-usage-dashboard` user/group, start the
-read-only web service, start one collector for each of the 23 normal itphlies
+web service (with opt-in narrow cache cleanup), start one collector for each of the 23 normal itphlies
 users, install the pinned Codex CLI system-wide, and install managed hooks at
 `/etc/codex/requirements.toml`. The root flake deliberately leaves Tailscale
 ownership with the existing Clan Tailscale service. A dedicated oneshot waits
@@ -558,7 +606,7 @@ sudo nixos-rebuild switch --flake /etc/nixos#itphlies
 ```
 
 That command creates the dedicated `codex-usage-dashboard` user/group,
-starts the read-only dashboard and per-user collectors, creates both runtime
+starts the dashboard and per-user collectors, creates both runtime
 sockets, installs the pinned CLI and system-managed hooks, and enables
 `tailscaled`. No separate process manager or manual background command is
 needed for the application.
@@ -828,7 +876,9 @@ non-configurable bandwidth limits.
 | --- | --- |
 | `GET /` | Embedded responsive dashboard |
 | `GET /api/v1/status` | Versioned account-grouped snapshot, users, anchors, and active chats |
-| `GET /api/v1/storage` | Cached per-Linux-user home/shared storage totals and bounded directory trees |
+| `GET /api/v1/storage` | Cached per-user home/shared and host `/common` accounting with bounded directory trees |
+| `GET /api/v1/cleanup` | Enabled accounts and safe-cleanup job status; read-only |
+| `POST /api/v1/cleanup` | Explicitly confirmed same-origin `uv-prune` for a configured account; no arbitrary paths |
 | `GET /api/v1/history` | Private account-keyed reset history without account emails |
 | `GET /api/v1/events` | Server-Sent Events, including initial state and updates |
 | `GET /healthz` | Process health without account data |

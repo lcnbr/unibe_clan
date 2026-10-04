@@ -79,36 +79,40 @@ func (s StorageSnapshot) Validate() error {
 			return errors.New("invalid or cross-user storage root")
 		}
 		labels[root.Label] = true
-		if !storageNumbersValid(root.AllocatedBytes, root.ApparentBytes, root.Entries, root.SkippedEntries) {
-			return errors.New("invalid storage totals")
-		}
-		if root.ScanLimit != "" && root.ScanLimit != "entry_limit" && root.ScanLimit != "time_limit" && root.ScanLimit != "cancelled" {
-			return errors.New("invalid storage scan limit")
-		}
-		if root.ScanLimit != "" && root.State == "ok" {
-			return errors.New("complete storage root has a scan limit")
-		}
-		switch root.State {
-		case "ok":
-			if !root.Complete || root.SkippedEntries != 0 {
-				return errors.New("inconsistent complete storage root")
-			}
-		case "partial":
-			if root.Complete {
-				return errors.New("inconsistent partial storage root")
-			}
-		case "unavailable":
-			if root.Complete || root.AllocatedBytes != 0 || root.ApparentBytes != 0 || root.Entries != 0 || len(root.Directories) != 0 {
-				return errors.New("unavailable storage root contains observations")
-			}
-		default:
-			return errors.New("invalid storage root state")
-		}
-		if err := validateStorageChildren(root.Directories, "", 1, root.AllocatedBytes, root.ApparentBytes, &nodes); err != nil {
+		if err := validateStorageRoot(root, &nodes); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validateStorageRoot(root StorageRoot, nodes *int) error {
+	if !storageNumbersValid(root.AllocatedBytes, root.ApparentBytes, root.Entries, root.SkippedEntries) {
+		return errors.New("invalid storage totals")
+	}
+	if root.ScanLimit != "" && root.ScanLimit != "entry_limit" && root.ScanLimit != "time_limit" && root.ScanLimit != "cancelled" {
+		return errors.New("invalid storage scan limit")
+	}
+	if root.ScanLimit != "" && root.State == "ok" {
+		return errors.New("complete storage root has a scan limit")
+	}
+	switch root.State {
+	case "ok":
+		if !root.Complete || root.SkippedEntries != 0 {
+			return errors.New("inconsistent complete storage root")
+		}
+	case "partial":
+		if root.Complete {
+			return errors.New("inconsistent partial storage root")
+		}
+	case "unavailable":
+		if root.Complete || root.AllocatedBytes != 0 || root.ApparentBytes != 0 || root.Entries != 0 || len(root.Directories) != 0 {
+			return errors.New("unavailable storage root contains observations")
+		}
+	default:
+		return errors.New("invalid storage root state")
+	}
+	return validateStorageChildren(root.Directories, "", 1, root.AllocatedBytes, root.ApparentBytes, nodes)
 }
 
 func storageNumbersValid(values ...int64) bool {

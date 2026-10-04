@@ -49,6 +49,70 @@
     return quotaRoots(user).find((root) => root.label === label && root.scope === scope) || null;
   }
 
+  function commonRoot(common) {
+    const report = common && common.storage;
+    return report && report.schemaVersion === 1 && report.scope === "common" && Array.isArray(report.roots)
+      ? report.roots.find((root) => root && root.label === "common" && root.path === "/common") || null : null;
+  }
+
+  function commonQuotaRoot(common) {
+    const report = common && common.filesystemQuota;
+    return report && report.schemaVersion === 1 && report.scope === "common" && Array.isArray(report.roots)
+      ? report.roots.find((root) => root && root.label === "common" && root.path === "/common" && root.scope === "dataset") || null : null;
+  }
+
+  function cleanupUsername(username) {
+    return typeof username === "string" && /^[a-z_][a-z0-9_-]{0,63}$/.test(username);
+  }
+
+  function validCleanupAction(action) {
+    return Boolean(action && cleanupUsername(action.username) &&
+      ["idle", "running", "succeeded", "busy", "failed", "no-cache"].includes(action.state));
+  }
+
+  function validCleanupSnapshot(snapshot) {
+    return Boolean(snapshot && typeof snapshot.enabled === "boolean" && Array.isArray(snapshot.actions) &&
+      snapshot.actions.every(validCleanupAction) && new Set(snapshot.actions.map((action) => action.username)).size === snapshot.actions.length);
+  }
+
+  function cleanupAction(snapshot, username) {
+    return validCleanupSnapshot(snapshot) && cleanupUsername(username)
+      ? snapshot.actions.find((action) => action.username === username) || null : null;
+  }
+
+  function cleanupCooldown(action, nowMs = Date.now()) {
+    const started = action && typeof action.startedAt === "string" ? Date.parse(action.startedAt) : NaN;
+    return action && action.state !== "idle" && Number.isFinite(started) && Number.isFinite(nowMs)
+      ? Math.max(0, Math.ceil((started + 60000 - nowMs) / 1000)) : 0;
+  }
+
+  function cleanupAvailable(snapshot, username, demo = false, pending = false, nowMs = Date.now()) {
+    const action = cleanupAction(snapshot, username);
+    return Boolean(!demo && !pending && snapshot && snapshot.enabled === true && action &&
+      action.state !== "running" && cleanupCooldown(action, nowMs) === 0);
+  }
+
+  function cleanupRequest(username) {
+    if (!cleanupUsername(username)) return null;
+    return { url: "/api/v1/cleanup", options: {
+      method: "POST", credentials: "same-origin", mode: "same-origin", cache: "no-store",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "X-Cleanup-Intent": "uv-prune" },
+      body: JSON.stringify({ username, action: "uv-prune" }),
+    } };
+  }
+
+  function cleanupStateText(action) {
+    const labels = {
+      idle: "Ready to prune unused uv cache entries.",
+      running: "Pruning unused uv cache entries…",
+      succeeded: "Unused uv cache pruned. Storage accounting refreshes in the background.",
+      busy: "Cache busy; cleanup skipped. Running apps were not stopped.",
+      failed: "Cleanup did not complete. No apps were stopped; try again later.",
+      "no-cache": "No uv cache was found for this user.",
+    };
+    return validCleanupAction(action) ? labels[action.state] : "Cleanup status unavailable.";
+  }
+
   function quotaMeasurement(root, key) {
     return root && root.state === "ok" ? bytes(root[key]) : null;
   }
@@ -154,14 +218,14 @@
     return hash === "#storage" ? "storage" : "capacity";
   }
 
-  function isStale(user, nowMs = Date.now()) {
-    if (!user || user.stale === true || !Number.isFinite(nowMs)) return true;
+  function isStale(user, nowMs = Date.now(), maxAgeMs = 35 * 60 * 1000) {
+    if (!user || user.stale === true || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return true;
     const values = [user.storage && user.storage.observedAt, user.lastSeenAt];
     let known = false;
     for (const value of values) {
       if (value === null || value === undefined) continue;
       const timestamp = typeof value === "string" && value.trim() ? Date.parse(value) : NaN;
-      if (!Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > 35 * 60 * 1000) return true;
+      if (!Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > maxAgeMs) return true;
       known = true;
     }
     return !known;
@@ -169,5 +233,6 @@
 
   return { bytes, formatBytes, roots, rootMeasurement, userTotals, quotaRoots, quotaRoot, quotaMeasurement,
     quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
-    barPercent, validSnapshot, tabFromHash, isStale };
+    barPercent, validSnapshot, tabFromHash, isStale, commonRoot, commonQuotaRoot, cleanupUsername,
+    validCleanupAction, validCleanupSnapshot, cleanupAction, cleanupCooldown, cleanupAvailable, cleanupRequest, cleanupStateText };
 });

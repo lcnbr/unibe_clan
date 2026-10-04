@@ -113,8 +113,14 @@
           # spoofed forwarding data, and Tailscale identity headers never
           # reach the Go service.
           proxy_pass_request_headers off;
-          proxy_set_header Host ${cfg.hostname};
+          proxy_set_header Host $http_host;
           proxy_set_header Connection "";
+          # Preserve only the headers needed for strict same-origin confirmed
+          # JSON cleanup. Never forward credentials, cookies or identity claims.
+          proxy_set_header Origin $http_origin;
+          proxy_set_header Content-Type $http_content_type;
+          proxy_set_header X-Cleanup-Intent $http_x_cleanup_intent;
+          proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
         }
       }
     }
@@ -248,6 +254,9 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["codex-usage-dashboard.service"];
       requires = ["codex-usage-dashboard.service"];
+      # Nginx keeps this file in memory. Include it in the unit generation so
+      # Origin/intent header changes take effect automatically on activation.
+      restartTriggers = [config.environment.etc."codex-dashboard-public/nginx.conf".source];
 
       serviceConfig = {
         Type = "simple";

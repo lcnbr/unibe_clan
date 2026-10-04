@@ -76,30 +76,33 @@ let
       inherit system;
       modules = [
         ./module.nix
-        ({ ... }: {
-          system.stateVersion = "26.05";
-          fileSystems."/" = {
-            device = "none";
-            fsType = "tmpfs";
-          };
-          boot.loader.grub = {
-            enable = true;
-            device = "nodev";
-          };
+        (
+          { ... }:
+          {
+            system.stateVersion = "26.05";
+            fileSystems."/" = {
+              device = "none";
+              fsType = "tmpfs";
+            };
+            boot.loader.grub = {
+              enable = true;
+              device = "nodev";
+            };
 
-          services.codexUsageDashboard = {
-            enable = true;
-            package = fakeDashboard;
-            users = [ "validation-user" ];
-            inherit codexVersionTargets;
-            tailscale.enable = false;
-          };
+            services.codexUsageDashboard = {
+              enable = true;
+              package = fakeDashboard;
+              users = [ "validation-user" ];
+              inherit codexVersionTargets;
+              tailscale.enable = false;
+            };
 
-          users.users.validation-user = {
-            isNormalUser = true;
-            home = "/home/validation-user";
-          };
-        })
+            users.users.validation-user = {
+              isNormalUser = true;
+              home = "/home/validation-user";
+            };
+          }
+        )
       ];
     };
 
@@ -124,34 +127,37 @@ let
         inherit system;
         modules = [
           ./module.nix
-          ({ ... }: {
-            system.stateVersion = "26.05";
-            fileSystems."/" = {
-              device = "none";
-              fsType = "tmpfs";
-            };
-            boot.loader.grub = {
-              enable = true;
-              device = "nodev";
-            };
-            services.codexUsageDashboard = {
-              enable = dashboardEnable;
-              package = fakeDashboard;
-              users = [ "validation-user" ];
-              inherit listen;
-              tailscale.enable = dashboardTailscaleEnable;
-              allowedHosts = [ "itphlies.tailb3264.ts.net" ];
-              publicAccess = {
-                enable = true;
-                hostname = "itphlies.tailb3264.ts.net";
-                inherit htpasswdFile;
+          (
+            { ... }:
+            {
+              system.stateVersion = "26.05";
+              fileSystems."/" = {
+                device = "none";
+                fsType = "tmpfs";
               };
-            };
-            users.users.validation-user = {
-              isNormalUser = true;
-              home = "/home/validation-user";
-            };
-          })
+              boot.loader.grub = {
+                enable = true;
+                device = "nodev";
+              };
+              services.codexUsageDashboard = {
+                enable = dashboardEnable;
+                package = fakeDashboard;
+                users = [ "validation-user" ];
+                inherit listen;
+                tailscale.enable = dashboardTailscaleEnable;
+                allowedHosts = [ "itphlies.tailb3264.ts.net" ];
+                publicAccess = {
+                  enable = true;
+                  hostname = "itphlies.tailb3264.ts.net";
+                  inherit htpasswdFile;
+                };
+              };
+              users.users.validation-user = {
+                isNormalUser = true;
+                home = "/home/validation-user";
+              };
+            }
+          )
         ];
       };
     in
@@ -202,44 +208,49 @@ let
     inherit system;
     modules = [
       ./module.nix
-      ({ ... }: {
-        system.stateVersion = "26.05";
-        fileSystems."/" = {
-          device = "none";
-          fsType = "tmpfs";
-        };
-        boot.loader.grub = {
-          enable = true;
-          device = "nodev";
-        };
-
-        services.codexUsageDashboard = {
-          enable = true;
-          package = fakeDashboard;
-          users = usernames;
-          inherit expectedAnchors;
-          storage.zfs.enable = true;
-          codexVersionTargets = extraCodexVersionTargets;
-          allowedHosts = [ "itphlies.tailb3264.ts.net" ];
-          publicAccess = {
-            enable = true;
-            hostname = "itphlies.tailb3264.ts.net";
-            htpasswdFile = "/run/secrets/dashboard.htpasswd";
+      (
+        { ... }:
+        {
+          system.stateVersion = "26.05";
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
           };
-        };
-        services.tailscale.package = fakeTailscale;
+          boot.loader.grub = {
+            enable = true;
+            device = "nodev";
+          };
 
-        users.users = lib.listToAttrs (
-          lib.imap0 (
-            index: user:
-            lib.nameValuePair user {
-              isNormalUser = true;
-              uid = 1000 + index;
-              home = "/home/${user}";
-            }
-          ) usernames
-        );
-      })
+          services.codexUsageDashboard = {
+            enable = true;
+            package = fakeDashboard;
+            users = usernames;
+            inherit expectedAnchors;
+            storage.zfs.enable = true;
+            storage.common.enable = true;
+            cleanup.enable = true;
+            codexVersionTargets = extraCodexVersionTargets;
+            allowedHosts = [ "itphlies.tailb3264.ts.net" ];
+            publicAccess = {
+              enable = true;
+              hostname = "itphlies.tailb3264.ts.net";
+              htpasswdFile = "/run/secrets/dashboard.htpasswd";
+            };
+          };
+          services.tailscale.package = fakeTailscale;
+
+          users.users = lib.listToAttrs (
+            lib.imap0 (
+              index: user:
+              lib.nameValuePair user {
+                isNormalUser = true;
+                uid = 1000 + index;
+                home = "/home/${user}";
+              }
+            ) usernames
+          );
+        }
+      )
     ];
   };
 
@@ -279,6 +290,10 @@ let
                 "cookie=" + self.headers.get("Cookie", ""),
                 "forwarded=" + self.headers.get("X-Forwarded-For", ""),
                 "tailscale=" + self.headers.get("Tailscale-User-Login", ""),
+                "origin=" + self.headers.get("Origin", ""),
+                "content-type=" + self.headers.get("Content-Type", ""),
+                "cleanup-intent=" + self.headers.get("X-Cleanup-Intent", ""),
+                "fetch-site=" + self.headers.get("Sec-Fetch-Site", ""),
             ])
             self.send_payload(200, observed + "\n")
 
@@ -295,11 +310,18 @@ let
   storageTimer = user: cfg.systemd.timers."codex-storage-collector-${user}";
   filesystemQuotaCollector = cfg.systemd.services.codex-filesystem-quota-collector;
   filesystemQuotaTimer = cfg.systemd.timers.codex-filesystem-quota-collector;
+  commonStorageCollector = cfg.systemd.services.codex-common-storage-collector;
+  commonStorageTimer = cfg.systemd.timers.codex-common-storage-collector;
+  cleanupWorker = user: cfg.systemd.services."codex-safe-cleanup-${user}@";
+  cleanupSocket = user: cfg.systemd.sockets."codex-safe-cleanup-${user}";
   codexPackagePath = builtins.unsafeDiscardStringContext (
     toString cfg.services.codexUsageDashboard.codexPackage
   );
   dashboardPackagePath = builtins.unsafeDiscardStringContext (toString fakeDashboard);
   zfsPackagePath = builtins.unsafeDiscardStringContext (toString pkgs.zfs);
+  uvPackagePath = builtins.unsafeDiscardStringContext (
+    toString cfg.services.codexUsageDashboard.cleanup.uvPackage
+  );
   expectedCodexVersionTargets = extraCodexVersionTargets // {
     "${codexPackagePath}/bin/.codex-wrapped" = "0.149.0";
     "${codexPackagePath}/bin/codex" = "0.149.0";
@@ -339,35 +361,48 @@ let
       zfsInterval ? "1min",
       homeDatasetPrefix ? "zroot/local/home",
       sharedDataset ? "zroot/local/shared",
+      commonEnable ? false,
+      commonDataset ? "zroot/local/common",
+      commonInterval ? "1h",
+      cleanupEnable ? false,
     }:
     lib.nixosSystem {
       inherit system;
       modules = [
         ./module.nix
-        ({ ... }: {
-          system.stateVersion = "26.05";
-          services.codexUsageDashboard = {
-            enable = true;
-            package = fakeDashboard;
-            users = [ "validation-user" ];
-            tailscale.enable = false;
-            storage = {
-              inherit enable socket interval;
-              zfs = {
-                enable = zfsEnable;
-                socket = zfsSocket;
-                interval = zfsInterval;
-                inherit homeDatasetPrefix sharedDataset;
+        (
+          { ... }:
+          {
+            system.stateVersion = "26.05";
+            services.codexUsageDashboard = {
+              enable = true;
+              package = fakeDashboard;
+              users = [ "validation-user" ];
+              tailscale.enable = false;
+              storage = {
+                inherit enable socket interval;
+                common = {
+                  enable = commonEnable;
+                  dataset = commonDataset;
+                  interval = commonInterval;
+                };
+                zfs = {
+                  enable = zfsEnable;
+                  socket = zfsSocket;
+                  interval = zfsInterval;
+                  inherit homeDatasetPrefix sharedDataset;
+                };
               };
+              cleanup.enable = cleanupEnable;
             };
-          };
-          users.users.validation-user = {
-            isNormalUser = normal;
-            isSystemUser = !normal;
-            group = "users";
-            inherit home uid;
-          };
-        })
+            users.users.validation-user = {
+              isNormalUser = normal;
+              isSystemUser = !normal;
+              group = "users";
+              inherit home uid;
+            };
+          }
+        )
       ];
     };
   failedStorageAssertionMessages =
@@ -375,6 +410,15 @@ let
     map (entry: entry.message) (
       builtins.filter (
         entry: !entry.assertion && lib.hasInfix "services.codexUsageDashboard.storage" entry.message
+      ) (storageValidationMachine settings).config.assertions
+    );
+  failedActionAssertionMessages =
+    settings:
+    map (entry: entry.message) (
+      builtins.filter (
+        entry:
+        !entry.assertion
+        && (lib.hasPrefix "Common monitoring" entry.message || lib.hasPrefix "Safe cleanup" entry.message)
       ) (storageValidationMachine settings).config.assertions
     );
 
@@ -455,6 +499,164 @@ let
       message = "generic non-ZFS configurations must not enable privileged filesystem quota collection by default";
     }
     {
+      assertion =
+        builtins.attrNames (
+          lib.filterAttrs (name: _: lib.hasPrefix "codex-safe-cleanup-" name) cfg.systemd.sockets
+        ) == lib.sort builtins.lessThan (map (user: "codex-safe-cleanup-${user}") usernames)
+        &&
+          builtins.attrNames (
+            lib.filterAttrs (name: _: lib.hasPrefix "codex-safe-cleanup-" name) cfg.systemd.services
+          ) == lib.sort builtins.lessThan (map (user: "codex-safe-cleanup-${user}@") usernames)
+        && builtins.all (
+          user:
+          let
+            socket = cleanupSocket user;
+            worker = cleanupWorker user;
+          in
+          socket.wantedBy == [ "sockets.target" ]
+          && socket.socketConfig.ListenStream == "/run/codex-safe-cleanup/${user}.sock"
+          && socket.socketConfig.SocketUser == "codex-usage-dashboard"
+          && socket.socketConfig.SocketGroup == "codex-usage-dashboard"
+          && socket.socketConfig.SocketMode == "0600"
+          && socket.socketConfig.DirectoryMode == "0710"
+          && socket.socketConfig.Accept == true
+          && socket.socketConfig.MaxConnections == 1
+          && socket.socketConfig.RemoveOnStop == true
+          && worker.wantedBy == [ ]
+          && worker.serviceConfig.Type == "simple"
+          && worker.serviceConfig.User == user
+          && worker.serviceConfig.StandardInput == "socket"
+          && worker.serviceConfig.UMask == "0077"
+          && worker.serviceConfig.ProtectHome == "tmpfs"
+          && worker.serviceConfig.ProtectSystem == "strict"
+          && worker.serviceConfig.BindReadOnlyPaths == [ "/home/${user}" ]
+          && worker.serviceConfig.ReadWritePaths == [ "-/home/${user}/.cache/uv" ]
+          && !(worker.serviceConfig ? BindPaths)
+          &&
+            worker.serviceConfig.InaccessiblePaths == [
+              "-/common"
+              "-/shared"
+            ]
+          && worker.serviceConfig.RemoveIPC == false
+          && worker.serviceConfig.PrivateNetwork == true
+          && worker.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+          && worker.serviceConfig.IPAddressDeny == "any"
+          && worker.serviceConfig.CapabilityBoundingSet == ""
+          && !(worker.serviceConfig ? AmbientCapabilities)
+          && worker.serviceConfig.NoNewPrivileges == true
+          && worker.serviceConfig.PrivateDevices == true
+          && worker.serviceConfig.Nice == 19
+          && worker.serviceConfig.IOSchedulingClass == "idle"
+          && worker.serviceConfig.CPUQuota == "20%"
+          && worker.serviceConfig.MemoryMax == "256M"
+          && worker.serviceConfig.RuntimeMaxSec == "100s"
+          && worker.serviceConfig.TimeoutStopSec == "5s"
+          && worker.serviceConfig.KillMode == "control-group"
+          && lib.hasInfix "cleanup-worker --username ${user} --allowed-user codex-usage-dashboard --uv-bin ${uvPackagePath}/bin/uv" worker.serviceConfig.ExecStart
+          && !(lib.hasInfix "--auth-file" worker.serviceConfig.ExecStart)
+          && !(lib.hasInfix "--codex-bin" worker.serviceConfig.ExecStart)
+          && !(lib.hasInfix "--force" worker.serviceConfig.ExecStart)
+          && !(lib.hasInfix "--ci" worker.serviceConfig.ExecStart)
+        ) usernames
+        && builtins.elem "d /run/codex-safe-cleanup 0710 root codex-usage-dashboard -" cfg.systemd.tmpfiles.rules;
+      message = "safe cleanup must use dedicated dashboard-only sockets and non-root owner workers writable only within uv cache, without network or capabilities";
+    }
+    {
+      assertion =
+        commonStorageCollector.serviceConfig.Type == "oneshot"
+        && commonStorageCollector.serviceConfig.User == "codex-usage-dashboard"
+        && commonStorageCollector.serviceConfig.User != "root"
+        && commonStorageCollector.serviceConfig.ProtectHome == true
+        && commonStorageCollector.serviceConfig.ProtectSystem == "strict"
+        && commonStorageCollector.serviceConfig.BindReadOnlyPaths == [ "/common" ]
+        && commonStorageCollector.serviceConfig.InaccessiblePaths == [ "-/shared" ]
+        && !(commonStorageCollector.serviceConfig ? BindPaths)
+        && !(commonStorageCollector.serviceConfig ? ReadWritePaths)
+        && commonStorageCollector.serviceConfig.CapabilityBoundingSet == ""
+        && !(commonStorageCollector.serviceConfig ? AmbientCapabilities)
+        && commonStorageCollector.serviceConfig.NoNewPrivileges == true
+        && commonStorageCollector.serviceConfig.RestrictSUIDSGID == false
+        && commonStorageCollector.serviceConfig.PrivateDevices == true
+        && commonStorageCollector.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+        && commonStorageCollector.serviceConfig.IPAddressDeny == "any"
+        && commonStorageCollector.serviceConfig.UMask == "0077"
+        && commonStorageCollector.serviceConfig.Nice == 19
+        && commonStorageCollector.serviceConfig.IOSchedulingClass == "idle"
+        && commonStorageCollector.serviceConfig.CPUQuota == "20%"
+        && commonStorageCollector.serviceConfig.MemoryMax == "256M"
+        && commonStorageCollector.serviceConfig.TimeoutStartSec == "45s"
+        && commonStorageCollector.wantedBy == [ ]
+        && builtins.elem "codex-usage-dashboard.service" commonStorageCollector.requires
+        && lib.hasInfix "common-storage-collector --socket /run/codex-usage-dashboard/storage.sock --scan-timeout 20s --max-entries 250000" commonStorageCollector.serviceConfig.ExecStart
+        && !(lib.hasInfix "--auth-file" commonStorageCollector.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--codex-bin" commonStorageCollector.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--uv-bin" commonStorageCollector.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--zfs-bin" commonStorageCollector.serviceConfig.ExecStart)
+        && commonStorageTimer.wantedBy == [ "timers.target" ]
+        && commonStorageTimer.timerConfig.OnActiveSec == "5min"
+        && commonStorageTimer.timerConfig.OnUnitInactiveSec == "1h"
+        && commonStorageTimer.timerConfig.RandomizedDelaySec == "5min"
+        && commonStorageTimer.timerConfig.AccuracySec == "1min"
+        && commonStorageTimer.timerConfig.Unit == "codex-common-storage-collector.service"
+        && lib.hasInfix "--common-dataset zroot/local/common" filesystemQuotaCollector.serviceConfig.ExecStart;
+      message = "common scans must remain bounded read-only metadata collection under the dashboard UID, with hourly scans and separately refreshed ZFS accounting";
+    }
+    {
+      assertion =
+        let
+          defaults = (storageValidationMachine { }).config;
+        in
+        defaults.services.codexUsageDashboard.cleanup.enable == false
+        && defaults.services.codexUsageDashboard.storage.common.enable == false
+        &&
+          lib.filterAttrs (name: _: lib.hasPrefix "codex-safe-cleanup-" name) defaults.systemd.services == { }
+        &&
+          lib.filterAttrs (name: _: lib.hasPrefix "codex-safe-cleanup-" name) defaults.systemd.sockets == { }
+        && !(defaults.systemd.services ? codex-common-storage-collector)
+        && !(defaults.systemd.timers ? codex-common-storage-collector)
+        && !(lib.hasInfix "--cleanup-socket-dir" defaults.systemd.services.codex-usage-dashboard.serviceConfig.ExecStart)
+        && !(lib.hasInfix "--common-storage-user" defaults.systemd.services.codex-usage-dashboard.serviceConfig.ExecStart);
+      message = "cleanup and host common monitoring must remain opt-in without sockets, worker templates, timers or CLI flags by default";
+    }
+    {
+      assertion = builtins.all (settings: failedActionAssertionMessages settings != [ ]) [
+        { commonEnable = true; }
+        {
+          commonEnable = true;
+          zfsEnable = true;
+          uid = 1000;
+          enable = false;
+        }
+        {
+          commonEnable = true;
+          zfsEnable = true;
+          uid = 1000;
+          commonInterval = "";
+        }
+        {
+          commonEnable = true;
+          zfsEnable = true;
+          uid = 1000;
+          commonDataset = "zroot/../common";
+        }
+        {
+          commonEnable = true;
+          zfsEnable = true;
+          uid = 1000;
+          commonDataset = "zroot/local/common@snapshot";
+        }
+        {
+          cleanupEnable = true;
+          enable = false;
+        }
+        {
+          cleanupEnable = true;
+          home = "/srv/validation-user";
+        }
+      ];
+      message = "common monitoring must reject unsafe dataset/schedule/dependency configuration, and cleanup must reject disabled scans or unconventional homes";
+    }
+    {
       assertion = builtins.all (settings: failedStorageAssertionMessages settings != [ ]) [
         { zfsEnable = true; }
         {
@@ -529,6 +731,7 @@ let
         && unit.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
         && unit.serviceConfig.IPAddressDeny == "any"
         && unit.serviceConfig.RemoveIPC == false
+        && unit.serviceConfig.RestrictSUIDSGID == false
         && unit.serviceConfig.Nice == 19
         && unit.serviceConfig.IOSchedulingClass == "idle"
         && unit.serviceConfig.CPUQuota == "20%"
@@ -628,6 +831,7 @@ let
     {
       assertion =
         publicProxy.serviceConfig.DynamicUser
+        && publicProxy.restartTriggers == [ cfg.environment.etc."codex-dashboard-public/nginx.conf".source ]
         &&
           publicProxy.serviceConfig.LoadCredential == [
             "dashboard.htpasswd:/run/secrets/dashboard.htpasswd"
@@ -660,7 +864,13 @@ let
         && lib.hasInfix "proxy_pass http://127.0.0.1:8787" publicNginx
         && lib.hasInfix "proxy_buffering off" publicNginx
         && lib.hasInfix "proxy_pass_request_headers off" publicNginx
-        && lib.hasInfix "proxy_set_header Host itphlies.tailb3264.ts.net" publicNginx
+        && lib.hasInfix "proxy_set_header Host $http_host" publicNginx
+        && lib.hasInfix "proxy_set_header Origin $http_origin" publicNginx
+        && lib.hasInfix "proxy_set_header Content-Type $http_content_type" publicNginx
+        && lib.hasInfix "proxy_set_header X-Cleanup-Intent $http_x_cleanup_intent" publicNginx
+        && lib.hasInfix "proxy_set_header Sec-Fetch-Site $http_sec_fetch_site" publicNginx
+        && !(lib.hasInfix "proxy_set_header Authorization" publicNginx)
+        && !(lib.hasInfix "proxy_set_header Cookie" publicNginx)
         && lib.hasInfix "Strict-Transport-Security" publicNginx
         && !(lib.hasInfix "/run/secrets/dashboard.htpasswd" publicNginx);
       message = "the loopback-only authenticated nginx proxy contract changed";
@@ -689,6 +899,8 @@ let
         lib.hasInfix "serve --listen 127.0.0.1:8787 --allowed-host itphlies.tailb3264.ts.net" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--socket /run/codex-usage-dashboard/ingest.sock" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--storage-socket /run/codex-usage-dashboard/storage.sock" dashboard.serviceConfig.ExecStart
+        && lib.hasInfix "--common-storage-user codex-usage-dashboard" dashboard.serviceConfig.ExecStart
+        && lib.hasInfix "--cleanup-socket-dir /run/codex-safe-cleanup" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--activity-socket /run/codex-usage-dashboard/activity.sock --activity-socket-group users --activity-lease 30m" dashboard.serviceConfig.ExecStart
         && lib.hasInfix "--stale-after 90s --history-file /var/lib/codex-usage-dashboard/account-history.json --history-retention 8784h" dashboard.serviceConfig.ExecStart
         && builtins.all (user: lib.hasInfix "--user ${user}" dashboard.serviceConfig.ExecStart) usernames
@@ -909,7 +1121,7 @@ pkgs.runCommand "codex-usage-dashboard-module-test" { nativeBuildInputs = [ pkgs
   grep -q '^HTTP/1.1 421 ' "$TMPDIR/reject.headers"
   ! grep -qi '^WWW-Authenticate:' "$TMPDIR/reject.headers"
 
-  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /api/v1/events /healthz; do
+  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /api/v1/cleanup /api/v1/events /healthz; do
     curl --silent --dump-header "$TMPDIR/unauthorized.headers" \
       --output "$TMPDIR/unauthorized.body" \
       --header 'Host: itphlies.tailb3264.ts.net:10000' \
@@ -924,7 +1136,7 @@ pkgs.runCommand "codex-usage-dashboard-module-test" { nativeBuildInputs = [ pkgs
     --header 'Host: itphlies.tailb3264.ts.net:10000' \
     http://127.0.0.1:8788/api/v1/status)" = 401
 
-  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /healthz; do
+  for path in / /assets/app.js /api/v1/status /api/v1/history /api/v1/storage /api/v1/cleanup /healthz; do
     curl --fail --silent --dump-header "$TMPDIR/authorized.headers" \
       --output "$TMPDIR/authorized.body" \
       --user dashboard:not-a-secret-test-value \
@@ -933,13 +1145,21 @@ pkgs.runCommand "codex-usage-dashboard-module-test" { nativeBuildInputs = [ pkgs
       --header 'Cookie: private=test' \
       --header 'X-Forwarded-For: 203.0.113.1' \
       --header 'Tailscale-User-Login: forged@example.com' \
+      --header 'Origin: https://itphlies.tailb3264.ts.net:10000' \
+      --header 'Content-Type: application/json' \
+      --header 'X-Cleanup-Intent: uv-prune' \
+      --header 'Sec-Fetch-Site: same-origin' \
       "http://127.0.0.1:8788$path"
-    grep -q '^host=itphlies.tailb3264.ts.net$' "$TMPDIR/authorized.body"
+    grep -q '^host=itphlies.tailb3264.ts.net:10000$' "$TMPDIR/authorized.body"
     grep -q '^authorization=$' "$TMPDIR/authorized.body"
     grep -q '^proxy-authorization=$' "$TMPDIR/authorized.body"
     grep -q '^cookie=$' "$TMPDIR/authorized.body"
     grep -q '^forwarded=$' "$TMPDIR/authorized.body"
     grep -q '^tailscale=$' "$TMPDIR/authorized.body"
+    grep -q '^origin=https://itphlies.tailb3264.ts.net:10000$' "$TMPDIR/authorized.body"
+    grep -q '^content-type=application/json$' "$TMPDIR/authorized.body"
+    grep -q '^cleanup-intent=uv-prune$' "$TMPDIR/authorized.body"
+    grep -q '^fetch-site=same-origin$' "$TMPDIR/authorized.body"
   done
 
   curl --fail --silent --user dashboard:not-a-secret-test-value \

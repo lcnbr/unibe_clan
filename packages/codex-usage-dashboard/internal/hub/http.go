@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"codex-usage-dashboard/internal/cleanup"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/model"
 )
@@ -19,6 +20,7 @@ type HTTPHandler struct {
 	History       *usagehistory.Tracker
 	Assets        fs.FS
 	AllowedHosts  []string
+	Cleanup       *cleanup.Manager
 	eventSequence *atomic.Uint64
 	sseSlots      chan struct{}
 }
@@ -39,6 +41,7 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 	mux.HandleFunc("/api/v1/status", h.status)
 	mux.HandleFunc("/api/v1/history", h.history)
 	mux.HandleFunc("/api/v1/storage", h.storage)
+	mux.HandleFunc("/api/v1/cleanup", h.cleanup)
 	mux.HandleFunc("/api/v1/events", h.events)
 	if h.Assets != nil {
 		if assets, err := fs.Sub(h.Assets, "assets"); err == nil {

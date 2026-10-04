@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 const logic = require("./static/assets/storage_logic.js");
 
 function root(label, allocatedBytes, extra = {}) {
@@ -23,6 +24,15 @@ function quota(label, usedBytes, extra = {}) {
 function quotaReport(roots, extra = {}) {
   return { schemaVersion: 1, username: "user", observedAt: "2026-10-04T11:59:00Z", roots, ...extra };
 }
+
+test("hourly common scans stay fresh for two hours without changing the account threshold", () => {
+  const now = Date.parse("2026-10-04T12:00:00Z");
+  const common = { stale: false, storage: { observedAt: "2026-10-04T11:00:00Z" } };
+  assert.equal(logic.isStale(common, now), true);
+  assert.equal(logic.isStale(common, now, 120 * 60 * 1000), false);
+  assert.equal(logic.isStale(common, now + 61 * 60 * 1000, 120 * 60 * 1000), true);
+  assert.equal(logic.isStale(common, now, NaN), true);
+});
 
 test("byte measurements distinguish zero from absent, unsafe and malformed values", () => {
   assert.equal(logic.bytes(0), 0);
@@ -227,4 +237,162 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(html, /Filesystem free is shared capacity, never added across accounts/);
   assert.match(app, /if \(storageStatus\) renderStorage\(\);\s+storageRequestPending = true/);
   assert.doesNotMatch(app, /innerHTML|\/api\/v1\/storage\/(?:scan|delete|browse)/);
+});
+
+test("common accounting and directory reports require host scope, exact path and dataset accounting", () => {
+  const common = { storage: { schemaVersion: 1, scope: "common", roots: [root("common", 20, { path: "/common" })] },
+    filesystemQuota: { schemaVersion: 1, scope: "common", roots: [quota("common", 10, { path: "/common", scope: "dataset" })] } };
+  assert.equal(logic.commonRoot(common).allocatedBytes, 20);
+  assert.equal(logic.commonQuotaRoot(common).usedBytes, 10);
+  assert.equal(logic.commonRoot({ storage: { ...common.storage, scope: "user" } }), null);
+  assert.equal(logic.commonQuotaRoot({ filesystemQuota: { ...common.filesystemQuota, scope: "user" } }), null);
+  assert.equal(logic.commonRoot({ storage: { ...common.storage, roots: [root("common", 50, { path: "/common/other" })] } }), null);
+  assert.equal(logic.commonQuotaRoot({ filesystemQuota: { ...common.filesystemQuota, roots: [quota("common", 50, { path: "/common", scope: "user" })] } }), null);
+  assert.equal(logic.commonRoot(null), null);
+  assert.equal(logic.commonQuotaRoot({}), null);
+  assert.equal(logic.userTotals({ storage: common.storage }).allocatedBytes, null);
+});
+
+test("cleanup snapshots reject unrecognized states, duplicate accounts and path-like usernames", () => {
+  assert.equal(logic.validCleanupSnapshot({ enabled: true, actions: [{ username: "lcnbr", state: "idle" }] }), true);
+  for (const value of [null, {}, { enabled: "yes", actions: [] }, { enabled: true, actions: [{ username: "lcnbr", state: "delete" }] },
+    { enabled: true, actions: [{ username: "lcnbr", state: "idle" }, { username: "lcnbr", state: "running" }] },
+    { enabled: true, actions: [{ username: "../../common", state: "idle" }] }]) {
+    assert.equal(logic.validCleanupSnapshot(value), false);
+  }
+  for (const username of ["lcnbr", "codex-1", "codex-dummy-0"]) assert.equal(logic.cleanupUsername(username), true);
+  for (const username of [null, "", "/common", "../lcnbr", "lcnbr\n", "foo;rm", "foo/bar"]) assert.equal(logic.cleanupUsername(username), false);
+});
+
+test("cleanup only offers explicit enabled users, never demo or pending work, and retains per-user cooldown", () => {
+  const now = Date.parse("2026-10-04T12:00:00Z");
+  const snapshot = { enabled: true, actions: [{ username: "lcnbr", state: "idle" }, { username: "codex-1", state: "running" },
+    { username: "codex-2", state: "succeeded", startedAt: "2026-10-04T11:59:30Z" }] };
+  assert.equal(logic.cleanupAvailable(snapshot, "lcnbr", false, false, now), true);
+  assert.equal(logic.cleanupAvailable(snapshot, "missing", false, false, now), false);
+  assert.equal(logic.cleanupAvailable(snapshot, "lcnbr", true, false, now), false);
+  assert.equal(logic.cleanupAvailable(snapshot, "lcnbr", false, true, now), false);
+  assert.equal(logic.cleanupAvailable({ ...snapshot, enabled: false }, "lcnbr", false, false, now), false);
+  assert.equal(logic.cleanupAvailable(snapshot, "codex-1", false, false, now), false);
+  assert.equal(logic.cleanupAvailable(snapshot, "codex-2", false, false, now), false);
+  assert.equal(logic.cleanupCooldown(snapshot.actions[2], now), 30);
+  assert.equal(logic.cleanupAvailable(snapshot, "codex-2", false, false, now + 30000), true);
+  assert.match(logic.cleanupStateText({ username: "lcnbr", state: "busy" }), /skipped.*not stopped/);
+});
+
+test("cleanup requests fix the endpoint and uv-prune action; no arbitrary path or force controls are accepted", () => {
+  const request = logic.cleanupRequest("lcnbr");
+  assert.equal(request.url, "/api/v1/cleanup");
+  assert.equal(request.options.method, "POST");
+  assert.equal(request.options.mode, "same-origin");
+  assert.equal(request.options.credentials, "same-origin");
+  assert.equal(request.options.headers["Content-Type"], "application/json");
+  assert.equal(request.options.headers["X-Cleanup-Intent"], "uv-prune");
+  assert.deepEqual(JSON.parse(request.options.body), { username: "lcnbr", action: "uv-prune" });
+  for (const username of ["/common", "../../home/user", "user/.cache/uv", "user?force=true"]) {
+    assert.equal(logic.cleanupRequest(username), null);
+  }
+});
+
+function cleanupHarness(fetch, confirm = () => true, extra = {}) {
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const functions = app.slice(app.indexOf("async function fetchCleanup()"), app.indexOf("function renderStorageUser(user)"));
+  const context = vm.createContext({ storageLogic: logic, fetch, AbortController,
+    window: { confirm, setTimeout: () => 1, clearTimeout: () => {} }, document: { hidden: false },
+    screenReaderStatus: {}, renderStorage: () => {}, fetchStorage: () => {}, ...extra });
+  vm.runInContext(`let cleanupStatus = {enabled:true,actions:[{username:"lcnbr",state:"idle"}]};
+    let cleanupRequestPending = false; let cleanupMutationRevision = 0;
+    let cleanupStatusUnavailable = false; let cleanupCooldownPending = false;
+    const cleanupPendingUsers = new Set(); const cleanupUncertainUsers = new Set(); const cleanupErrors = new Map();
+    let activeDashboardTab = "storage"; let storageStatus = {users:[{username:"lcnbr"}],demo:false};\n${functions}`, context);
+  return { run: (code) => vm.runInContext(code, context), context };
+}
+
+test("cleanup confirmation cancellation, demo mode and unknown users never send mutations", async () => {
+  let calls = 0;
+  let prompt = "";
+  const harness = cleanupHarness(async () => { calls++; }, (text) => { prompt = text; return false; });
+  await harness.run('startUserCleanup("lcnbr")');
+  assert.match(prompt, /for lcnbr/);
+  assert.match(prompt, /local virtual environments, build targets and history are untouched/);
+  assert.match(prompt, /no apps are stopped/);
+  harness.run("storageStatus.demo = true");
+  await harness.run('startUserCleanup("lcnbr")');
+  await harness.run('startUserCleanup("other")');
+  assert.equal(calls, 0);
+});
+
+test("an in-flight cleanup remains disabled across renders and duplicate clicks", async () => {
+  let resolvePost;
+  const calls = [];
+  const running = { username: "lcnbr", state: "running", startedAt: "2026-10-04T12:00:00Z" };
+  const harness = cleanupHarness(async (url, options) => {
+    calls.push({ url, options });
+    if (options.method === "POST") return new Promise((resolve) => { resolvePost = resolve; });
+    return { ok: true, json: async () => ({ enabled: true, actions: [running] }) };
+  });
+  const first = harness.run('startUserCleanup("lcnbr")');
+  assert.equal(harness.run('cleanupPendingUsers.has("lcnbr")'), true);
+  await harness.run('startUserCleanup("lcnbr")');
+  assert.equal(calls.filter((call) => call.options.method === "POST").length, 1);
+  resolvePost({ ok: true, json: async () => running });
+  await first;
+  await new Promise(setImmediate);
+  assert.equal(harness.run('cleanupStatus.actions[0].state'), "running");
+  assert.equal(harness.run('storageLogic.cleanupAvailable(cleanupStatus,"lcnbr")'), false);
+});
+
+test("a status response racing a mutation cannot replace the accepted running state with idle", async () => {
+  let resolveGet;
+  const running = { username: "lcnbr", state: "running" };
+  const harness = cleanupHarness(async (url, options) => options.method === "POST"
+    ? { ok: true, json: async () => running } : new Promise((resolve) => { resolveGet = resolve; }));
+  const status = harness.run("fetchCleanup()");
+  await harness.run('startUserCleanup("lcnbr")');
+  resolveGet({ ok: true, json: async () => ({ enabled: true, actions: [{ username: "lcnbr", state: "idle" }] }) });
+  await status;
+  assert.equal(harness.run('cleanupStatus.actions[0].state'), "running");
+});
+
+test("uncertain network results stay disabled until a successful status check", async () => {
+  let offline = true;
+  const harness = cleanupHarness(async () => {
+    if (offline) throw new Error("offline");
+    return { ok: true, json: async () => ({ enabled: true, actions: [{ username: "lcnbr", state: "idle" }] }) };
+  });
+  await harness.run('startUserCleanup("lcnbr")');
+  await new Promise(setImmediate);
+  assert.equal(harness.run('cleanupUncertainUsers.has("lcnbr")'), true);
+  offline = false;
+  await harness.run("fetchCleanup()");
+  assert.equal(harness.run('cleanupUncertainUsers.has("lcnbr")'), false);
+  assert.equal(harness.run('cleanupErrors.has("lcnbr")'), false);
+  assert.equal(harness.run("cleanupStatusUnavailable"), false);
+});
+
+test("status failures disable cleanup and an expired cooldown triggers a final re-render", async () => {
+  let renders = 0;
+  const harness = cleanupHarness(async () => { throw new Error("offline"); }, () => true,
+    { renderStorage: () => { renders++; } });
+  await harness.run("fetchCleanup()");
+  assert.equal(harness.run("cleanupStatusUnavailable"), true);
+  await harness.run('startUserCleanup("lcnbr")');
+  assert.equal(harness.run('cleanupPendingUsers.has("lcnbr")'), false);
+  harness.run("cleanupStatusUnavailable = false; cleanupCooldownPending = true; pollCleanup()");
+  assert.equal(renders, 2);
+  assert.equal(harness.run("cleanupCooldownPending"), false);
+});
+
+test("shipped controls separate common read-only storage from confirmed per-user cleanup and poll running jobs", () => {
+  const html = fs.readFileSync(path.join(__dirname, "static/index.html"), "utf8");
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const common = app.slice(app.indexOf("function renderStorageCommon()"), app.indexOf("function renderUserCleanup(user)"));
+  assert.match(html, /id="storage-common"/);
+  assert.match(html, /project files, local virtual environments, build targets and history are untouched/i);
+  assert.match(common, /Shared across accounts · read-only/);
+  assert.doesNotMatch(common, /renderUserCleanup|startUserCleanup/);
+  assert.match(app, /button\.type = "button"/);
+  assert.match(app, /status\.setAttribute\("role", "status"\)/);
+  assert.match(app, /window\.setInterval\(pollCleanup, 3000\)/);
+  assert.doesNotMatch(app, /--force|--ci|\/api\/v1\/cleanup\//);
 });

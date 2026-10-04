@@ -17,6 +17,10 @@ const maxPayload = 16 << 10
 var errPublish = errors.New("filesystem quota publish failed")
 
 func publish(ctx context.Context, socketPath string, snapshot model.FilesystemQuotaSnapshot) error {
+	return publishSnapshot(ctx, socketPath, snapshot)
+}
+
+func publishSnapshot(ctx context.Context, socketPath string, snapshot interface{ Validate() error }) error {
 	if snapshot.Validate() != nil {
 		return errPublish
 	}

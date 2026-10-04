@@ -47,6 +47,26 @@ func TestValidateListenAddress(t *testing.T) {
 	}
 }
 
+func TestCleanupAndCommonCommandsRejectUnsafeArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"serve", "--cleanup-socket-dir", "/tmp/attacker"},
+		{"serve", "--demo", "--cleanup-socket-dir", "/run/codex-safe-cleanup"},
+		{"cleanup-worker", "--username", "root", "--allowed-user", "root", "--uv-bin", "uv"},
+		{"cleanup-worker", "--username", "root", "--allowed-user", "root", "--uv-bin", "/bin/true"},
+		{"common-storage-collector", "--socket", "relative.sock"},
+		{"common-storage-collector", "--scan-timeout", "24h"},
+		{"common-storage-collector", "--max-entries", "0"},
+		{"common-storage-collector", "--max-entries", "250001"},
+		{"common-storage-collector", "--path", "/home/lcnbr"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			if err := run(context.Background(), args, io.Discard, io.Discard); err == nil {
+				t.Fatal("unsafe command accepted")
+			}
+		})
+	}
+}
+
 func TestHookReportFailsOpenAfterValidConfiguration(t *testing.T) {
 	var output bytes.Buffer
 	err := runHookReport(

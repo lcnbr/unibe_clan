@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Private account-level Codex capacity and per-user home and shared-directory storage for this machine.">
+  <meta name="description" content="Private account-level Codex capacity, per-user storage, and shared host storage for this machine.">
   <title>Codex capacity</title>
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
@@ -115,8 +115,12 @@
           <span id="storage-count">— users</span>
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
         </div>
-        <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Directory breakdowns scan only <code>/home/&lt;user&gt;</code> and <code>/shared/&lt;user&gt;</code>, excluding <code>/common</code> and <code>/nix</code>. Partial scans are lower bounds, not quota totals. Refreshing only reads cached reports.</p>
+        <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Directory breakdowns scan <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Partial scans are lower bounds, not quota totals. Refreshing only reads cached reports.</p>
+        <p class="storage-scope-copy">Each user's safe cleanup button prunes unused uv cache entries only. Cached project environments may be recreated later; project files, local virtual environments, build targets and history are untouched. Busy caches are skipped without stopping apps. Cleanup requires confirmation and is disabled in previews.</p>
         <div id="storage-demo-banner" class="demo-banner" hidden>Preview storage data is active. No user information is being shown.</div>
+        <div id="storage-common" class="storage-common" role="region" aria-label="Common host storage" aria-busy="false">
+          <p class="storage-empty">Host-wide /common accounting loads with the storage snapshot.</p>
+        </div>
         <div id="storage-users" class="storage-users" role="region" aria-labelledby="storage-heading" aria-describedby="storage-copy" aria-busy="false">
           <p class="storage-empty">Open this tab to load the latest storage snapshot.</p>
         </div>

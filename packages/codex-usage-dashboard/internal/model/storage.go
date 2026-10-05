@@ -30,18 +30,31 @@ type StorageSnapshot struct {
 }
 
 type StorageRoot struct {
-	Label          string             `json:"label"`
-	Path           string             `json:"path"`
-	Scanner        string             `json:"scanner,omitempty"`
-	IndexedAt      *time.Time         `json:"indexedAt,omitempty"`
-	State          string             `json:"state"`
-	AllocatedBytes int64              `json:"allocatedBytes"`
-	ApparentBytes  int64              `json:"apparentBytes"`
-	Entries        int64              `json:"entries"`
-	SkippedEntries int64              `json:"skippedEntries"`
-	Complete       bool               `json:"complete"`
-	ScanLimit      string             `json:"scanLimit,omitempty"`
-	Directories    []StorageDirectory `json:"directories"`
+	Label          string                `json:"label"`
+	Path           string                `json:"path"`
+	Scanner        string                `json:"scanner,omitempty"`
+	IndexedAt      *time.Time            `json:"indexedAt,omitempty"`
+	IndexProgress  *StorageIndexProgress `json:"indexProgress,omitempty"`
+	State          string                `json:"state"`
+	AllocatedBytes int64                 `json:"allocatedBytes"`
+	ApparentBytes  int64                 `json:"apparentBytes"`
+	Entries        int64                 `json:"entries"`
+	SkippedEntries int64                 `json:"skippedEntries"`
+	Complete       bool                  `json:"complete"`
+	ScanLimit      string                `json:"scanLimit,omitempty"`
+	Directories    []StorageDirectory    `json:"directories"`
+}
+
+// StorageIndexProgress is live activity, never a replacement for the last
+// committed directory totals. Counters are accepted metadata so far; Duc does
+// not know the total work ahead and no percentage or estimated finish exists.
+type StorageIndexProgress struct {
+	State          string     `json:"state"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	Files          *int64     `json:"files,omitempty"`
+	Directories    *int64     `json:"directories,omitempty"`
+	AllocatedBytes *int64     `json:"allocatedBytes,omitempty"`
 }
 
 type StorageDirectory struct {
@@ -102,6 +115,11 @@ func validateStorageRoot(root StorageRoot, nodes *int) error {
 	} else if root.IndexedAt != nil {
 		return errors.New("index completion time requires Duc scanner")
 	}
+	if root.IndexProgress != nil {
+		if root.Scanner != "duc" || root.IndexProgress.Validate() != nil {
+			return errors.New("invalid storage index progress")
+		}
+	}
 	if !storageNumbersValid(root.AllocatedBytes, root.ApparentBytes, root.Entries, root.SkippedEntries) {
 		return errors.New("invalid storage totals")
 	}
@@ -128,6 +146,33 @@ func validateStorageRoot(root StorageRoot, nodes *int) error {
 		return errors.New("invalid storage root state")
 	}
 	return validateStorageChildren(root.Directories, "", 1, root.AllocatedBytes, root.ApparentBytes, nodes)
+}
+
+func (p StorageIndexProgress) Validate() error {
+	switch p.State {
+	case "indexing", "exporting", "interrupted":
+		if p.StartedAt == nil {
+			return errors.New("active index progress requires a start time")
+		}
+	case "waiting", "failed":
+	default:
+		return errors.New("invalid index progress state")
+	}
+	if p.UpdatedAt.IsZero() || p.UpdatedAt.Year() < 2000 || p.UpdatedAt.Year() > 3000 {
+		return errors.New("invalid index progress heartbeat time")
+	}
+	if p.StartedAt != nil && (p.StartedAt.IsZero() || p.StartedAt.Year() < 2000 || p.StartedAt.Year() > 3000 || p.StartedAt.After(p.UpdatedAt)) {
+		return errors.New("invalid index progress start time")
+	}
+	for _, value := range []*int64{p.Files, p.Directories, p.AllocatedBytes} {
+		if value != nil && !storageNumbersValid(*value) {
+			return errors.New("invalid index progress counter")
+		}
+	}
+	if p.State == "waiting" && (p.StartedAt != nil || p.Files != nil || p.Directories != nil || p.AllocatedBytes != nil) {
+		return errors.New("waiting index has active counters")
+	}
+	return nil
 }
 
 func storageNumbersValid(values ...int64) bool {

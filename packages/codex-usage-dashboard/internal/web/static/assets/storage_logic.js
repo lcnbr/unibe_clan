@@ -57,6 +57,56 @@
     return indexed.length ? indexed.sort((a, b) => Date.parse(a) - Date.parse(b))[0] : null;
   }
 
+  function validIndexProgress(progress) {
+    if (!progress || !["indexing", "exporting", "waiting", "failed", "interrupted"].includes(progress.state)) return false;
+    const updated = typeof progress.updatedAt === "string" ? Date.parse(progress.updatedAt) : NaN;
+    const started = progress.startedAt == null ? null : typeof progress.startedAt === "string" ? Date.parse(progress.startedAt) : NaN;
+    return Number.isFinite(updated) && (started === null || Number.isFinite(started) && started <= updated) &&
+      ["files", "directories", "allocatedBytes"].every((field) => progress[field] == null || bytes(progress[field]) !== null);
+  }
+
+  function indexProgress(root, nowMs = Date.now()) {
+    const progress = root && root.indexProgress;
+    if (!validIndexProgress(progress) || !Number.isFinite(nowMs)) return null;
+    const updated = Date.parse(progress.updatedAt);
+    const fresh = updated <= nowMs + 5000 && nowMs - updated <= 30000;
+    const runningState = progress.state === "indexing" || progress.state === "exporting";
+    const state = runningState && !fresh ? "interrupted" : progress.state;
+    const active = fresh && (state === "indexing" || state === "exporting");
+    const labels = { indexing: "Indexing directory metadata", exporting: "Preparing directory breakdown",
+      waiting: fresh ? "Waiting for another index" : "Last attempt waited for another index",
+      failed: "Last indexing attempt failed", interrupted: "Indexing heartbeat expired" };
+    const started = typeof progress.startedAt === "string" ? Date.parse(progress.startedAt) : NaN;
+    return { state, active, fresh, label: labels[state], updatedAt: progress.updatedAt,
+      startedAt: Number.isFinite(started) ? progress.startedAt : null,
+      elapsedSeconds: Number.isFinite(started) ? Math.max(0, Math.floor(((active ? nowMs : updated) - started) / 1000)) : null,
+      files: bytes(progress.files), directories: bytes(progress.directories), allocatedBytes: bytes(progress.allocatedBytes) };
+  }
+
+  function formatElapsed(seconds) {
+    const value = bytes(seconds);
+    if (value === null) return "Unknown";
+    const hours = Math.floor(value / 3600);
+    const minutes = Math.floor((value % 3600) / 60);
+    const remainder = value % 60;
+    return hours > 0 ? `${hours}h ${minutes}m` : minutes > 0 ? `${minutes}m ${remainder}s` : `${remainder}s`;
+  }
+
+  function snapshotProgressRoots(snapshot) {
+    const users = snapshot && Array.isArray(snapshot.users) ? snapshot.users : [];
+    return users.flatMap((user) => roots(user)).concat(commonRoot(snapshot && snapshot.common) || []).filter((root) => validIndexProgress(root.indexProgress));
+  }
+
+  function storagePollInterval(snapshot, nowMs = Date.now()) {
+    const recent = snapshotProgressRoots(snapshot).some((root) => {
+      const progress = root.indexProgress;
+      const updated = Date.parse(progress.updatedAt);
+      return ["indexing", "exporting", "interrupted"].includes(progress.state) && Number.isFinite(nowMs) &&
+        updated <= nowMs + 5000 && nowMs - updated <= 120000;
+    });
+    return recent ? 5000 : 60000;
+  }
+
   function quotaRoots(user) {
     const report = user && user.filesystemQuota;
     if (!report || report.schemaVersion !== 1 || !Array.isArray(report.roots)) return [];
@@ -260,6 +310,8 @@
 
   return { bytes, formatBytes, roots, rootMeasurement, userTotals, quotaRoots, quotaRoot, quotaMeasurement,
     quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
-    barPercent, validSnapshot, tabFromHash, isStale, hasDucIndex, scanMaxAge, indexObservedAt, commonRoot, commonQuotaRoot, cleanupUsername,
+    barPercent, validSnapshot, tabFromHash, isStale, hasDucIndex, scanMaxAge, indexObservedAt,
+    validIndexProgress, indexProgress, formatElapsed, snapshotProgressRoots, storagePollInterval,
+    commonRoot, commonQuotaRoot, cleanupUsername,
     validCleanupAction, validCleanupSnapshot, cleanupAction, cleanupCooldown, cleanupAvailable, cleanupRequest, cleanupStateText };
 });

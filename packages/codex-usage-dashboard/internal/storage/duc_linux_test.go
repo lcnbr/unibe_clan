@@ -39,6 +39,11 @@ func ducTestHelper() {
 	}
 	marker := func(name string) bool { _, err := os.Stat(filepath.Join(root, ".duc-test-"+name)); return err == nil }
 	if os.Args[1] == "index" {
+		if marker("progress") {
+			fmt.Print("private-file-name-must-never-be-published\r\x1b[K[---#----] Indexed 100b in 2 files and 1 directories\r")
+			time.Sleep(80 * time.Millisecond)
+			fmt.Print("\x1b[K[----#---] Indexed 300b in 10 files and 2 directories\r")
+		}
 		if marker("slow") {
 			time.Sleep(time.Minute)
 		}
@@ -56,6 +61,9 @@ func ducTestHelper() {
 	if marker("malformed") {
 		fmt.Print("{invalid")
 		return
+	}
+	if marker("progress") {
+		time.Sleep(80 * time.Millisecond)
 	}
 	type fixtureNode struct {
 		Name     string        `json:"name"`

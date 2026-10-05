@@ -31,15 +31,17 @@ const (
 type RootConfig struct{ Label, Path string }
 
 type Config struct {
-	Username    string
-	SocketPath  string
-	Roots       []RootConfig
-	ScanTimeout time.Duration
-	MaxEntries  int
-	DucBin      string
-	DatabaseDir string
-	IndexLock   string
-	IndexMaxAge time.Duration
+	Username         string
+	SocketPath       string
+	Roots            []RootConfig
+	ScanTimeout      time.Duration
+	MaxEntries       int
+	DucBin           string
+	DatabaseDir      string
+	IndexLock        string
+	IndexMaxAge      time.Duration
+	progressReporter func(context.Context, model.StorageSnapshot) error
+	progressInterval time.Duration
 }
 
 // Run performs one bounded scan and publishes it. Scheduling is owned by the
@@ -57,6 +59,14 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if scoped.Validate() != nil {
 		return errors.New("storage roots are outside account scope")
+	}
+	if cfg.DucBin != "" {
+		cfg.progressReporter = func(ctx context.Context, snapshot model.StorageSnapshot) error {
+			if snapshot.Validate() != nil {
+				return errors.New("invalid storage progress snapshot")
+			}
+			return publish(ctx, cfg.SocketPath, snapshot)
+		}
 	}
 	snapshot, err := Scan(ctx, cfg)
 	if err != nil {
@@ -86,6 +96,15 @@ func RunCommon(ctx context.Context, cfg Config) error {
 	}
 	if len(cfg.Roots) != 1 || cfg.Roots[0].Label != "common" || cfg.Roots[0].Path != "/common" {
 		return errors.New("common storage root is outside host scope")
+	}
+	if cfg.DucBin != "" {
+		cfg.progressReporter = func(ctx context.Context, snapshot model.StorageSnapshot) error {
+			common := model.CommonStorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Scope: "common", ObservedAt: snapshot.ObservedAt, Roots: snapshot.Roots}
+			if common.Validate() != nil {
+				return errors.New("invalid common storage progress snapshot")
+			}
+			return publishSnapshot(ctx, cfg.SocketPath, common)
+		}
 	}
 	snapshot, err := ScanCommon(ctx, cfg)
 	if err != nil {

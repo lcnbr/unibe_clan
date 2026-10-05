@@ -56,37 +56,82 @@ func scanDuc(ctx context.Context, cfg Config, common bool) (model.StorageSnapsho
 	// Referencing the pinned descriptor prevents a renamed/symlinked state
 	// parent from redirecting database writes or cache cleanup elsewhere.
 	statePath := fmt.Sprintf("/proc/self/fd/%d", state.Fd())
-	snapshot := model.StorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Username: cfg.Username}
-	for _, rootCfg := range cfg.Roots {
+	snapshot := model.StorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Username: cfg.Username, Roots: make([]model.StorageRoot, len(cfg.Roots))}
+	cached := make([]bool, len(cfg.Roots))
+	for i, rootCfg := range cfg.Roots {
+		snapshot.Roots[i], cached[i] = readDucCache(statePath, rootCfg)
+	}
+	for i, rootCfg := range cfg.Roots {
 		if ctx.Err() != nil {
 			return model.StorageSnapshot{}, ctx.Err()
 		}
-		root, cached := readDucCache(statePath, rootCfg)
-		fresh := cached && time.Since(*root.IndexedAt) <= cfg.IndexMaxAge
+		root := snapshot.Roots[i]
+		fresh := cached[i] && time.Since(*root.IndexedAt) <= cfg.IndexMaxAge
 		if !fresh {
 			unlock, acquired, lockErr := acquireDucLock(cfg.IndexLock)
 			if lockErr != nil {
+				root.IndexProgress = &model.StorageIndexProgress{State: "failed", UpdatedAt: time.Now().UTC()}
+				snapshot.Roots[i] = root
+				publishDucHeartbeat(ctx, cfg, snapshot)
 				return model.StorageSnapshot{}, lockErr
 			}
 			if acquired {
 				// Bound each root independently. In particular, a large home
 				// never consumes the shared root's complete-index deadline.
 				rootCtx, cancel := context.WithTimeout(ctx, cfg.ScanTimeout)
-				updated, updateErr := refreshDucRoot(rootCtx, cfg, rootCfg, state)
+				progress := newDucProgress()
+				type result struct {
+					root model.StorageRoot
+					err  error
+				}
+				done := make(chan result, 1)
+				go func() {
+					updated, err := refreshDucRoot(rootCtx, cfg, rootCfg, state, progress)
+					done <- result{updated, err}
+				}()
+				root.IndexProgress = progress.snapshot("")
+				snapshot.Roots[i] = root
+				publishDucHeartbeat(ctx, cfg, snapshot)
+				interval := cfg.progressInterval
+				if interval <= 0 || interval > ducHeartbeatInterval {
+					interval = ducHeartbeatInterval
+				}
+				ticker := time.NewTicker(interval)
+				var finished result
+			waitRefresh:
+				for {
+					select {
+					case finished = <-done:
+						break waitRefresh
+					case <-ticker.C:
+					case <-progress.changed:
+					}
+					root.IndexProgress = progress.snapshot("")
+					snapshot.Roots[i] = root
+					publishDucHeartbeat(ctx, cfg, snapshot)
+				}
+				ticker.Stop()
 				cancel()
 				unlock()
-				if updateErr == nil {
-					root = updated
+				if finished.err == nil {
+					root = finished.root
 				} else {
+					root.IndexProgress = progress.snapshot("failed")
 					// Adapter errors are fixed messages. Never log Duc's raw
 					// diagnostics, which may contain private file names.
-					log.Printf("Duc %s refresh did not publish a new index: %v", rootCfg.Label, updateErr)
+					log.Printf("Duc %s refresh did not publish a new index: %v", rootCfg.Label, finished.err)
 				}
+				snapshot.Roots[i] = root
+				publishDucHeartbeat(ctx, cfg, snapshot)
+			} else {
+				root.IndexProgress = &model.StorageIndexProgress{State: "waiting", UpdatedAt: time.Now().UTC()}
+				snapshot.Roots[i] = root
+				publishDucHeartbeat(ctx, cfg, snapshot)
 			}
 		}
 		// A timeout, error, or another account's active refresh does not
 		// replace a previously complete report with a misleading prefix.
-		snapshot.Roots = append(snapshot.Roots, root)
+		snapshot.Roots[i] = root
 	}
 	if ctx.Err() != nil {
 		return model.StorageSnapshot{}, ctx.Err()
@@ -183,7 +228,7 @@ func readDucCache(statePath string, cfg RootConfig) (model.StorageRoot, bool) {
 }
 
 func validDucRoot(root model.StorageRoot) bool {
-	if root.Scanner != "duc" || (root.State != "ok" && root.State != "partial") || root.Entries < 1 || root.ScanLimit != "" || root.IndexedAt == nil || root.IndexedAt.After(time.Now().Add(5*time.Minute)) {
+	if root.Scanner != "duc" || root.IndexProgress != nil || (root.State != "ok" && root.State != "partial") || root.Entries < 1 || root.ScanLimit != "" || root.IndexedAt == nil || root.IndexedAt.After(time.Now().Add(5*time.Minute)) {
 		return false
 	}
 	// Reuse the public model's bounds even for arbitrary fixture root paths.
@@ -191,7 +236,7 @@ func validDucRoot(root model.StorageRoot) bool {
 	return (model.StorageSnapshot{SchemaVersion: model.StorageSchemaVersion, Username: "codex", ObservedAt: time.Now().UTC(), Roots: []model.StorageRoot{root}}).Validate() == nil
 }
 
-func refreshDucRoot(ctx context.Context, cfg Config, rootCfg RootConfig, state *os.File) (model.StorageRoot, error) {
+func refreshDucRoot(ctx context.Context, cfg Config, rootCfg RootConfig, state *os.File, progress *ducProgress) (model.StorageRoot, error) {
 	rootFD, err := openRoot(rootCfg.Path)
 	if err != nil {
 		return model.StorageRoot{}, errors.New("cannot open Duc scan root")
@@ -216,8 +261,8 @@ func refreshDucRoot(ctx context.Context, cfg Config, rootCfg RootConfig, state *
 	stageName := filepath.Base(stage)
 	childStage := "/proc/self/fd/3/" + stageName
 	database := childStage + "/index.db"
-	index := ducCommand(ctx, cfg.DucBin, state, childStage, "index", "--database="+database, "--one-file-system", "--check-hard-links", "--hide-file-names", "--max-depth=5", rootCfg.Path)
-	index.Stdout = io.Discard
+	index := ducCommand(ctx, cfg.DucBin, state, childStage, "index", "--database="+database, "--one-file-system", "--check-hard-links", "--hide-file-names", "--max-depth=5", "--progress", "--bytes", rootCfg.Path)
+	index.Stdout = &ducProgressWriter{progress: progress}
 	warnings := &boundedWarnings{}
 	index.Stderr = warnings
 	if index.Run() != nil {
@@ -237,6 +282,7 @@ func refreshDucRoot(ctx context.Context, cfg Config, rootCfg RootConfig, state *
 		return model.StorageRoot{}, errors.New("Duc scan root changed")
 	}
 	completed := time.Now().UTC()
+	progress.phase("exporting")
 	export := ducCommand(ctx, cfg.DucBin, state, childStage, "json", "--database="+database, "--exclude-files", rootCfg.Path)
 	warnings = &boundedWarnings{}
 	export.Stderr = warnings

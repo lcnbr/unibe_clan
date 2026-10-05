@@ -12,8 +12,9 @@ const (
 	// /common is deliberately scanned hourly with five minutes of timer jitter
 	// to bound work on the multi-terabyte host dataset. Account scans remain
 	// every fifteen minutes and retain their independent freshness threshold.
-	commonStorageStaleAfter = 2 * time.Hour
-	ducStorageStaleAfter    = 14 * time.Hour
+	commonStorageStaleAfter  = 2 * time.Hour
+	ducStorageStaleAfter     = 14 * time.Hour
+	storageIndexHeartbeatTTL = 30 * time.Second
 )
 
 type storageObservation struct {
@@ -145,6 +146,7 @@ func (h *Hub) StorageStatus() StorageResponse {
 		user := StorageUserStatus{Username: username, Role: role, Account: cloneAccount(account), Stale: true, QuotaStale: true}
 		if observed, exists := h.storage[username]; exists {
 			copied := cloneStorageSnapshot(observed.snapshot)
+			expireStorageIndexProgress(copied.Roots, now)
 			seenAt := observed.seenAt
 			user.Storage = &copied
 			user.LastSeenAt = &seenAt
@@ -161,6 +163,7 @@ func (h *Hub) StorageStatus() StorageResponse {
 		common := &CommonStorageStatus{Path: "/common", Stale: true, QuotaStale: true}
 		if h.commonStorage != nil {
 			copied := cloneCommonStorageSnapshot(h.commonStorage.snapshot)
+			expireStorageIndexProgress(copied.Roots, now)
 			seenAt := h.commonStorage.seenAt
 			common.Storage, common.LastSeenAt = &copied, &seenAt
 			common.Stale = storageReportStale(copied.Roots, copied.ObservedAt, seenAt, now, commonStorageStaleAfter)
@@ -190,6 +193,7 @@ func cloneStorageSnapshot(snapshot model.StorageSnapshot) model.StorageSnapshot 
 			indexedAt := *root.IndexedAt
 			copy.Roots[i].IndexedAt = &indexedAt
 		}
+		copy.Roots[i].IndexProgress = cloneStorageIndexProgress(root.IndexProgress)
 		copy.Roots[i].Directories = cloneStorageDirectories(root.Directories)
 	}
 	return copy
@@ -203,8 +207,43 @@ func storageTimesValid(roots []model.StorageRoot, observedAt, now time.Time) boo
 		if root.IndexedAt != nil && (root.IndexedAt.After(now.Add(5*time.Minute)) || root.IndexedAt.After(observedAt.Add(5*time.Minute))) {
 			return false
 		}
+		if root.IndexProgress != nil && (root.IndexProgress.UpdatedAt.After(now.Add(5*time.Minute)) || root.IndexProgress.UpdatedAt.After(observedAt.Add(5*time.Minute))) {
+			return false
+		}
 	}
 	return true
+}
+
+func cloneStorageIndexProgress(progress *model.StorageIndexProgress) *model.StorageIndexProgress {
+	if progress == nil {
+		return nil
+	}
+	copy := *progress
+	if progress.StartedAt != nil {
+		startedAt := *progress.StartedAt
+		copy.StartedAt = &startedAt
+	}
+	copyCounter := func(value *int64) *int64 {
+		if value == nil {
+			return nil
+		}
+		copied := *value
+		return &copied
+	}
+	copy.Files, copy.Directories, copy.AllocatedBytes = copyCounter(progress.Files), copyCounter(progress.Directories), copyCounter(progress.AllocatedBytes)
+	return &copy
+}
+
+// A missed final notification or killed worker must not leave an eternal
+// running indicator. Derive this on public copies, preserving stored heartbeats
+// and completed cache timestamps independently of live activity.
+func expireStorageIndexProgress(roots []model.StorageRoot, now time.Time) {
+	for i := range roots {
+		progress := roots[i].IndexProgress
+		if progress != nil && (progress.State == "indexing" || progress.State == "exporting") && now.Sub(progress.UpdatedAt) > storageIndexHeartbeatTTL {
+			progress.State = "interrupted"
+		}
+	}
 }
 
 // Re-publishing a cached Duc report is a heartbeat, not a fresh measurement.

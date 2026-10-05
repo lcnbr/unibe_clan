@@ -123,6 +123,71 @@ test("Duc cached freshness uses each completed index timestamp and fourteen hour
   assert.equal(logic.scanMaxAge({}, true), 120 * 60 * 1000);
 });
 
+test("indexing progress validates fixed phases, timestamps and optional counters without inventing zero", () => {
+  const progress = { state: "indexing", startedAt: "2026-10-05T11:55:00Z", updatedAt: "2026-10-05T12:00:00Z" };
+  assert.equal(logic.validIndexProgress(progress), true);
+  assert.equal(logic.validIndexProgress({ ...progress, files: 0, directories: 1, allocatedBytes: 0 }), true);
+  for (const invalid of [null, {}, { ...progress, state: "done" }, { ...progress, updatedAt: "invalid" },
+    { ...progress, startedAt: "2026-10-05T12:00:01Z" }, { ...progress, files: -1 },
+    { ...progress, directories: "10" }, { ...progress, allocatedBytes: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.equal(logic.validIndexProgress(invalid), false);
+  }
+  const now = Date.parse(progress.updatedAt);
+  const normalized = logic.indexProgress({ indexProgress: progress }, now);
+  assert.equal(normalized.active, true);
+  assert.equal(normalized.elapsedSeconds, 300);
+  assert.equal(normalized.files, null);
+  assert.equal(normalized.directories, null);
+  assert.equal(normalized.allocatedBytes, null);
+  assert.equal(logic.indexProgress({ indexProgress: { ...progress, files: 0, allocatedBytes: 0 } }, now).files, 0);
+  assert.equal(logic.indexProgress({ indexProgress: { ...progress, files: 0, allocatedBytes: 0 } }, now).allocatedBytes, 0);
+  assert.equal(logic.indexProgress({}, now), null);
+});
+
+test("active indexing expires after thirty seconds even when the old API response still says running", () => {
+  const now = Date.parse("2026-10-05T12:00:00Z");
+  const progress = { state: "indexing", startedAt: "2026-10-05T11:55:00Z", updatedAt: "2026-10-05T12:00:00Z", files: 123 };
+  assert.equal(logic.indexProgress({ indexProgress: progress }, now + 30000).active, true);
+  const expired = logic.indexProgress({ indexProgress: progress }, now + 30001);
+  assert.equal(expired.state, "interrupted");
+  assert.equal(expired.active, false);
+  assert.equal(expired.elapsedSeconds, 300, "expired elapsed time stops at last heartbeat, not an ever-growing clock");
+  assert.equal(expired.files, 123);
+  assert.match(expired.label, /heartbeat expired/);
+  assert.equal(logic.indexProgress({ indexProgress: { ...progress, state: "exporting" } }, now).active, true);
+  assert.equal(logic.indexProgress({ indexProgress: { ...progress, updatedAt: "2026-10-05T12:10:00Z" } }, now).active, false);
+  for (const state of ["waiting", "failed", "interrupted"]) {
+    assert.equal(logic.indexProgress({ indexProgress: { ...progress, state } }, now).active, false);
+  }
+});
+
+test("elapsed progress uses honest time units, never an estimate or completion percentage", () => {
+  assert.equal(logic.formatElapsed(0), "0s");
+  assert.equal(logic.formatElapsed(59), "59s");
+  assert.equal(logic.formatElapsed(60), "1m 0s");
+  assert.equal(logic.formatElapsed(3661), "1h 1m");
+  assert.equal(logic.formatElapsed(null), "Unknown");
+  assert.equal(logic.formatElapsed(-1), "Unknown");
+});
+
+test("fast polling is bounded to active/recently-interrupted attempts; waiting and failed never keep it fast", () => {
+  const now = Date.parse("2026-10-05T12:00:00Z");
+  const progress = { state: "indexing", updatedAt: "2026-10-05T12:00:00Z" };
+  const snapshot = { users: [user("u", [root("home", 0, { indexProgress: progress })])] };
+  assert.equal(logic.storagePollInterval(snapshot, now), 5000);
+  assert.equal(logic.storagePollInterval(snapshot, now + 120000), 5000);
+  assert.equal(logic.storagePollInterval(snapshot, now + 120001), 60000);
+  for (const state of ["waiting", "failed"]) {
+    snapshot.users[0].storage.roots[0].indexProgress = { ...progress, state };
+    assert.equal(logic.storagePollInterval(snapshot, now), 60000);
+  }
+  const common = { users: [], common: { storage: { schemaVersion: 1, scope: "common", roots: [
+    root("common", 0, { path: "/common", indexProgress: { ...progress, state: "exporting" } })] } } };
+  assert.equal(logic.storagePollInterval(common, now), 5000);
+  assert.equal(logic.snapshotProgressRoots(common).length, 1);
+  assert.equal(logic.storagePollInterval({ users: [] }, now), 60000);
+});
+
 test("unsupported root labels and report schemas never enter totals", () => {
   assert.equal(logic.userTotals(user("u", [root("nix", 9999)])).allocatedBytes, null);
   assert.equal(logic.userTotals({ storage: { schemaVersion: 2, roots: [root("home", 100)] } }).allocatedBytes, null);
@@ -271,7 +336,7 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(html, /storage_logic\.js/);
   assert.match(app, /fetch\("\/api\/v1\/storage"/);
   assert.match(app, /activeDashboardTab !== "storage" \|\| document\.hidden/);
-  assert.match(app, /window\.setInterval\(fetchStorage, 60000\)/);
+  assert.match(app, /window\.setInterval\(pollStorage, 5000\)/);
   assert.match(app, /!user\.storage \? "Awaiting index" : totals\.knownRoots === 0 \? "Index unavailable"/);
   assert.match(app, /storageMetric\("Home ZFS used", storageLogic\.quotaMeasurement\(homeQuota, "usedBytes"\)\)/);
   assert.match(app, /storageLogic\.quotaUnlimited\(homeQuota\) \? "Filesystem free" : "Home free"/);
@@ -283,8 +348,48 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(html, /Completed indexes with skipped entries are lower bounds, not quota totals/);
   assert.match(html, /Interrupted scans keep the previous index/);
   assert.match(html, /Filesystem free is shared capacity, never added across accounts/);
-  assert.match(app, /if \(storageStatus\) renderStorage\(\);\s+storageRequestPending = true/);
+  assert.match(app, /if \(storageStatus && Date\.now\(\) - storageLastRenderAt >= 60000\) renderStorage\(\);/);
   assert.doesNotMatch(app, /innerHTML|\/api\/v1\/storage\/(?:scan|delete|browse)/);
+});
+
+test("shipped progress bars are accessible indeterminate activity, respect reduced motion and avoid hidden-tab polling", () => {
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const styles = fs.readFileSync(path.join(__dirname, "static/assets/styles.css"), "utf8");
+  const progress = app.slice(app.indexOf("function renderStorageIndexProgress(root)"), app.indexOf("function renderFilesystemQuota(user, label)"));
+  assert.match(progress, /bar\.setAttribute\("role", "progressbar"\)/);
+  assert.match(progress, /aria-valuetext.*percentage are unknown/);
+  assert.doesNotMatch(progress, /aria-valuenow|aria-valuemax|aria-valuemin/);
+  assert.match(progress, /if \(progress\.active\)/);
+  assert.match(progress, /if \(value !== null\)/);
+  assert.match(progress, /quiet counter does not mean indexing has stopped/);
+  assert.match(styles, /@media \(prefers-reduced-motion: reduce\) \{\s*\.storage-index-progress-fill \{ animation: none/);
+  const poll = app.slice(app.indexOf("function pollStorage()"), app.indexOf("function setDashboardTab("));
+  assert.match(poll, /activeDashboardTab !== "storage" \|\| document\.hidden/);
+  assert.match(poll, /expireStorageProgressHeartbeat\(\)/);
+  assert.match(poll, /if \(storageRequestPending\) return/);
+  assert.match(poll, /storageLogic\.storagePollInterval\(storageStatus\)/);
+  assert.match(app, /if \(Date\.now\(\) - cleanupLastFetchAt >= 60000\) fetchCleanup\(\)/);
+});
+
+test("an expired heartbeat repaints once, not on every poll, and pending requests cannot keep a false spinner", () => {
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const functions = app.slice(app.indexOf("function expireStorageProgressHeartbeat()"), app.indexOf("function setDashboardTab("));
+  const now = Date.parse("2026-10-05T12:00:40Z");
+  const rootWithProgress = root("home", 10, { path: "/home/u", indexProgress: { state: "indexing", updatedAt: "2026-10-05T12:00:00Z" } });
+  let renders = 0;
+  let fetches = 0;
+  const states = new Map([["/home/u", "indexing"]]);
+  const context = vm.createContext({ storageLogic: logic, Date: { now: () => now }, document: { hidden: false },
+    storageStatus: { users: [user("u", [rootWithProgress])] }, storageProgressRenderedStates: states,
+    storageLastFetchAt: now, storageRequestPending: true, activeDashboardTab: "storage",
+    renderStorage: () => { renders++; states.set("/home/u", "interrupted"); }, fetchStorage: () => { fetches++; } });
+  vm.runInContext(functions, context);
+  vm.runInContext("pollStorage(); pollStorage(); pollStorage()", context);
+  assert.equal(renders, 1);
+  assert.equal(fetches, 0);
+  vm.runInContext('activeDashboardTab = "capacity"; storageProgressRenderedStates.clear(); pollStorage()', context);
+  assert.equal(renders, 1);
+  assert.equal(fetches, 0);
 });
 
 test("common accounting and directory reports require host scope, exact path and dataset accounting", () => {
@@ -366,7 +471,7 @@ function cleanupHarness(fetch, confirm = () => true, extra = {}) {
     window: { confirm, setTimeout: () => 1, clearTimeout: () => {} }, document: { hidden: false },
     screenReaderStatus: {}, renderStorage: () => {}, fetchStorage: () => {}, ...extra });
   vm.runInContext(`let cleanupStatus = {enabled:true,actions:[{username:"lcnbr",state:"idle"}]};
-    let cleanupRequestPending = false; let cleanupMutationRevision = 0;
+    let cleanupRequestPending = false; let cleanupLastFetchAt = 0; let cleanupMutationRevision = 0;
     let cleanupStatusUnavailable = false; let cleanupCooldownPending = false;
     const cleanupPendingUsers = new Set(); const cleanupUncertainUsers = new Set(); const cleanupErrors = new Map();
     let activeDashboardTab = "storage"; let storageStatus = {users:[{username:"lcnbr"}],demo:false};\n${functions}`, context);

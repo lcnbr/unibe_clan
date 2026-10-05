@@ -66,6 +66,17 @@ Failed or interrupted commands do not replace the last successful database.
 An index that finishes with metadata-access warnings is explicitly partial;
 inaccessible or changing contents are not silently presented as fully indexed.
 
+While indexing, the worker publishes a heartbeat every five seconds and the
+Storage tab shows an indeterminate progress bar, elapsed time, and Duc's processed
+file/directory counts and allocated bytes when available. Duc does not know the
+total beforehand, so no percentage or ETA is invented. Its counters may arrive
+in bursts after directories finish; quiet counters do not alone mean a stalled
+index. Exporting the directory report is shown as a separate phase. A busy global
+lock shows a scheduled retry, not a queued or running scan. Heartbeats older than
+30 seconds are marked interrupted, and failed/interrupted updates retain the
+previous cached breakdown. Progress contains only aggregate numbers and fixed
+phase names, never file names or raw diagnostics, and is not persisted in indexes.
+
 There is no file-count cap. Each account root has a one-hour indexing deadline;
 workers have idle I/O priority, 20% CPU and 512 MiB memory limits, with a collective
 50% CPU slice. Source trees remain read-only and database updates are confined to

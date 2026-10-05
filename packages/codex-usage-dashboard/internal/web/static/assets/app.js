@@ -62,9 +62,13 @@ const adjustmentDetailDefault = "";
 let activeDashboardTab = "capacity";
 let storageStatus = null;
 let storageRequestPending = false;
+let storageLastFetchAt = 0;
+let storageLastRenderAt = 0;
+const storageProgressRenderedStates = new Map();
 const storageDisclosureState = new Map();
 let cleanupStatus = null;
 let cleanupRequestPending = false;
+let cleanupLastFetchAt = 0;
 let cleanupMutationRevision = 0;
 let cleanupStatusUnavailable = false;
 let cleanupCooldownPending = false;
@@ -1395,6 +1399,10 @@ function updateClockText() {
   document.querySelectorAll("[data-relative-time]").forEach((element) => {
     element.textContent = relativeTime(element.dataset.relativeTime);
   });
+  document.querySelectorAll("[data-index-elapsed-start]").forEach((element) => {
+    const started = Date.parse(element.dataset.indexElapsedStart);
+    element.textContent = storageLogic.formatElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+  });
   if (currentStatus) {
     updatedAt.textContent = relativeTime(currentStatus.generatedAt);
   }
@@ -1606,6 +1614,63 @@ function storageObserved(observedAt, missingText) {
   return time;
 }
 
+function renderStorageProgressHint(root, showBar = false) {
+  const progress = storageLogic.indexProgress(root);
+  if (!progress) return null;
+  const hint = node("span", `storage-index-hint${progress.active ? " active" : ""}`);
+  hint.append(node("span", "storage-index-hint-label",
+    `${titleCase(root.label)} · ${progress.label}${progress.elapsedSeconds !== null ? ` · ${storageLogic.formatElapsed(progress.elapsedSeconds)}` : ""}`));
+  if (showBar && progress.active) {
+    const bar = node("span", "storage-index-progress-bar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", `${root.path || root.label}: ${progress.label}. Total work is unknown.`);
+    bar.setAttribute("aria-valuetext", "In progress; total work and percentage are unknown");
+    bar.append(node("span", "storage-index-progress-fill"));
+    hint.append(bar);
+  }
+  return hint;
+}
+
+function renderStorageIndexProgress(root) {
+  const progress = storageLogic.indexProgress(root);
+  if (!progress) return null;
+  const wrapper = node("section", `storage-index-progress${progress.active ? " active" : ""}${progress.state === "failed" || progress.state === "interrupted" ? " warning" : ""}`);
+  wrapper.dataset.indexState = progress.state;
+  const heading = node("div", "storage-index-progress-heading");
+  const title = node("span", "storage-index-progress-title", progress.label);
+  title.setAttribute("role", "status");
+  heading.append(title, storageObserved(progress.updatedAt, "Heartbeat unavailable"));
+  wrapper.append(heading);
+  if (progress.active) {
+    const bar = node("div", "storage-index-progress-bar");
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", `${root.path || root.label}: ${progress.label}. Total work is unknown.`);
+    bar.setAttribute("aria-valuetext", "In progress; total work and percentage are unknown");
+    bar.append(node("span", "storage-index-progress-fill"));
+    wrapper.append(bar);
+  }
+  const metrics = node("div", "storage-index-progress-metrics");
+  if (progress.elapsedSeconds !== null) {
+    const elapsed = storageTextMetric(progress.active ? "Elapsed" : "Last active for", storageLogic.formatElapsed(progress.elapsedSeconds));
+    if (progress.active && progress.startedAt) elapsed.querySelector(".storage-amount").dataset.indexElapsedStart = progress.startedAt;
+    metrics.append(elapsed);
+  }
+  for (const [label, value] of [["Files processed", progress.files], ["Directories visited", progress.directories]]) {
+    if (value !== null) metrics.append(storageTextMetric(label, value.toLocaleString()));
+  }
+  if (progress.allocatedBytes !== null) metrics.append(storageMetric("Allocated counted", progress.allocatedBytes));
+  if (metrics.childElementCount) wrapper.append(metrics);
+  const copy = progress.state === "waiting"
+    ? "Not currently scanning. The next background retry starts when the shared indexing slot is free."
+    : progress.state === "failed"
+      ? "The attempt did not finish. Any previous completed index remains below; background retries continue."
+      : progress.state === "interrupted"
+        ? "No recent heartbeat: running status is unknown. Any previous completed index remains below."
+        : "Total work is unknown, so no percentage or ETA is available. Counters can arrive in bursts; a quiet counter does not mean indexing has stopped.";
+  wrapper.append(node("p", "storage-index-progress-copy", copy));
+  return wrapper;
+}
+
 function renderFilesystemQuota(user, label) {
   const root = storageLogic.quotaRoot(user, label);
   const shared = label === "shared";
@@ -1701,9 +1766,15 @@ function renderStorageRoot(user, root) {
   const summary = node("summary", "storage-root-summary");
   const identity = node("span", "storage-root-identity");
   identity.append(node("span", "storage-root-label", titleCase(root.label)), node("code", "storage-root-path", root.path || "Path unavailable"));
+  const progressHint = renderStorageProgressHint(root);
+  if (progressHint) identity.append(progressHint);
   summary.append(identity, storageMetric("Allocated", allocated, partial), storageMetric("Apparent", apparent, partial));
   wrapper.append(summary);
   const content = node("div", "storage-root-content");
+  if (root.label !== "common") {
+    const progress = renderStorageIndexProgress(root);
+    if (progress) content.append(progress);
+  }
   if (root.scanner === "duc") {
     const indexCopy = node("p", "storage-root-meta", allocated === null && apparent === null
       ? "No completed Duc index is available. A background scan may be waiting or rebuilding; directory sizes are unknown, not zero."
@@ -1751,6 +1822,8 @@ function renderStorageCommon() {
   const identity = node("span", "storage-user-identity");
   identity.append(node("span", "storage-username", "/common · host storage"),
     node("span", "storage-account", "Shared across accounts · read-only"));
+  const progressHint = renderStorageProgressHint(root);
+  if (progressHint) identity.append(progressHint);
   const stale = storageLogic.quotaIsStale(common);
   const known = storageLogic.quotaMeasurement(quota, "usedBytes") !== null;
   const freshness = node("span", "storage-freshness");
@@ -1762,6 +1835,8 @@ function renderStorageCommon() {
     storageMetric(storageLogic.quotaUnlimited(quota) ? "Filesystem free" : "Available", storageLogic.quotaFree(quota)), freshness);
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
+  const progress = renderStorageIndexProgress(root);
+  if (progress) content.append(progress);
   content.append(node("p", "storage-root-meta", "Total used includes live dataset data, snapshots, child datasets and unused reservation space. The ZFS components below are authoritative; the cached directory index measures only the accessible live tree and can differ. This is not a per-user quota. Shared filesystem free space is not reserved for this directory and is never added to account totals. No cleanup action is available here."));
   const components = node("div", "storage-quota-metrics");
   components.append(storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
@@ -1814,6 +1889,7 @@ function renderUserCleanup(user) {
 async function fetchCleanup() {
   if (cleanupRequestPending || !storageStatus || storageStatus.demo || activeDashboardTab !== "storage" || document.hidden) return;
   cleanupRequestPending = true;
+  cleanupLastFetchAt = Date.now();
   const revision = cleanupMutationRevision;
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 10000);
@@ -1900,6 +1976,10 @@ function renderStorageUser(user) {
   identity.append(node("span", "storage-username", user.username));
   const email = user.account && typeof user.account.email === "string" ? user.account.email : "";
   identity.append(node("span", "storage-account", email || "No current OpenAI account reported"));
+  storageLogic.roots(user).forEach((root) => {
+    const progressHint = renderStorageProgressHint(root, true);
+    if (progressHint) identity.append(progressHint);
+  });
   const biggest = storageLogic.largestDirectory(user);
   if (biggest) {
     const label = storageLogic.hasDucIndex(user) ? "Largest indexed directory" : "Largest directory in complete scans";
@@ -1954,6 +2034,12 @@ function renderStorage() {
   const total = storageLogic.selectUsers(storageStatus.users, "").length;
   storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest home ZFS usage first`;
   storageDemoBanner.hidden = !storageStatus.demo;
+  storageLastRenderAt = Date.now();
+  storageProgressRenderedStates.clear();
+  storageLogic.snapshotProgressRoots(storageStatus).forEach((root) => {
+    const progress = storageLogic.indexProgress(root, storageLastRenderAt);
+    if (progress) storageProgressRenderedStates.set(root.path, progress.state);
+  });
   if (focusedKey) {
     const target = [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")]
       .find((details) => details.dataset.storageKey === focusedKey);
@@ -1968,10 +2054,11 @@ function renderStorage() {
 
 async function fetchStorage() {
   if (storageRequestPending || activeDashboardTab !== "storage" || document.hidden) return;
-  // Re-evaluate cached scan age even when this refresh subsequently fails.
-  // This runs on the minute poll, not on every quota update or clock tick.
-  if (storageStatus) renderStorage();
+  // Re-evaluate accounting age at minute cadence even on a failed refresh;
+  // fast progress requests do not repaint the cached tree redundantly.
+  if (storageStatus && Date.now() - storageLastRenderAt >= 60000) renderStorage();
   storageRequestPending = true;
+  storageLastFetchAt = Date.now();
   storageRefresh.disabled = true;
   storageUsersRoot.setAttribute("aria-busy", "true");
   storageRequestStatus.textContent = "Loading cached snapshot…";
@@ -1984,8 +2071,9 @@ async function fetchStorage() {
     if (!storageLogic.validSnapshot(snapshot)) throw new Error("invalid storage snapshot");
     if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
     renderStorage();
-    fetchCleanup();
-    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ZFS accounting and scans refresh independently`;
+    if (Date.now() - cleanupLastFetchAt >= 60000) fetchCleanup();
+    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ${storageLogic.storagePollInterval(storageStatus) === 5000
+      ? "Index progress refreshes every 5s" : "ZFS accounting and indexes refresh independently"}`;
   } catch {
     storageRequestStatus.textContent = storageStatus
       ? "Snapshot refresh unavailable. Previously loaded accounting and scans are still shown."
@@ -1997,6 +2085,24 @@ async function fetchStorage() {
     storageRefresh.disabled = false;
     storageUsersRoot.setAttribute("aria-busy", "false");
   }
+}
+
+function expireStorageProgressHeartbeat() {
+  // Expire old running heartbeats locally even if the next request fails.
+  const now = Date.now();
+  const changed = storageLogic.snapshotProgressRoots(storageStatus).some((root) => {
+    const progress = storageLogic.indexProgress(root, now);
+    return progress && ["indexing", "exporting"].includes(root.indexProgress.state) &&
+      progress.state === "interrupted" && storageProgressRenderedStates.get(root.path) !== "interrupted";
+  });
+  if (changed) renderStorage();
+}
+
+function pollStorage() {
+  if (activeDashboardTab !== "storage" || document.hidden) return;
+  expireStorageProgressHeartbeat();
+  if (storageRequestPending) return;
+  if (Date.now() - storageLastFetchAt >= storageLogic.storagePollInterval(storageStatus)) fetchStorage();
 }
 
 function setDashboardTab(tab, updateHash = false) {
@@ -2117,5 +2223,5 @@ setDashboardTab(storageLogic.tabFromHash(window.location.hash));
 window.setInterval(updateClockText, 1000);
 window.setInterval(fetchStatus, 60000);
 window.setInterval(fetchHistory, 60000);
-window.setInterval(fetchStorage, 60000);
+window.setInterval(pollStorage, 5000);
 window.setInterval(pollCleanup, 3000);

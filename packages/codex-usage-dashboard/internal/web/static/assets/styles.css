@@ -1567,6 +1567,103 @@ noscript {
   border-top: 1px solid var(--line-soft);
 }
 
+.storage-index-hint {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.storage-index-hint.active {
+  color: var(--lime);
+}
+
+.storage-index-hint .storage-index-progress-bar {
+  display: block;
+  width: min(100%, 260px);
+  height: 3px;
+  margin: 4px 0 0;
+}
+
+.storage-index-progress {
+  min-width: 0;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2, #141714);
+}
+
+.storage-index-progress.active {
+  border-color: #465634;
+}
+
+.storage-index-progress-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  align-items: baseline;
+}
+
+.storage-index-progress-title {
+  color: var(--lime);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.storage-index-progress.warning .storage-index-progress-title {
+  color: var(--warning, #d7bb63);
+}
+
+.storage-index-progress-bar {
+  height: 5px;
+  margin: 12px 0;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--line-soft);
+}
+
+.storage-index-progress-fill {
+  display: block;
+  width: 35%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--lime-2);
+  animation: storage-index-pulse 1.8s ease-in-out infinite alternate;
+}
+
+@keyframes storage-index-pulse {
+  from { transform: translateX(0); opacity: .55; }
+  to { transform: translateX(185%); opacity: 1; }
+}
+
+.storage-index-progress-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.storage-index-progress-metrics .storage-amount {
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.storage-index-progress-copy {
+  margin: 10px 0 0;
+  color: var(--muted-2);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .storage-index-progress-fill { animation: none; width: 35%; transform: translateX(95%); opacity: .7; }
+}
+
 .storage-quota-roots {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

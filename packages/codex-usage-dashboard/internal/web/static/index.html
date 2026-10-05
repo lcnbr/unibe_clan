@@ -116,6 +116,7 @@
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
         </div>
         <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Background Duc indexes measure <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Completed indexes with skipped entries are lower bounds, not quota totals. Interrupted scans keep the previous index; missing indexes are unknown. Refreshing only reads cached reports.</p>
+        <p class="storage-scope-copy">Indexing progress shows its phase, elapsed time and available metadata counters. The total work is unknown, so the activity bar has no percentage or estimated finish time. Waiting means a future background retry, not an active scan. Recent progress refreshes every 5 seconds while this tab is visible.</p>
         <p class="storage-scope-copy">Each user's safe cleanup button prunes unused uv cache entries only. Cached project environments may be recreated later; project files, local virtual environments, build targets and history are untouched. Busy caches are skipped without stopping apps. Cleanup requires confirmation and is disabled in previews.</p>
         <div id="storage-demo-banner" class="demo-banner" hidden>Preview storage data is active. No user information is being shown.</div>
         <div id="storage-common" class="storage-common" role="region" aria-label="Common host storage" aria-busy="false">

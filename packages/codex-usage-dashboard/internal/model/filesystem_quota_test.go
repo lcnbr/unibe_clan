@@ -1,9 +1,63 @@
 package model
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestCommonFilesystemUsageComponentsAreOptionalSafeAndUnknownWhenUnavailable(t *testing.T) {
+	for _, field := range []string{"datasetBytes", "snapshotBytes", "childDatasetBytes", "reservationBytes"} {
+		set := func(root *FilesystemQuotaRoot, value *int64) {
+			switch field {
+			case "datasetBytes":
+				root.DatasetBytes = value
+			case "snapshotBytes":
+				root.SnapshotBytes = value
+			case "childDatasetBytes":
+				root.ChildDatasetBytes = value
+			case "reservationBytes":
+				root.ReservationBytes = value
+			}
+		}
+		t.Run(field, func(t *testing.T) {
+			snapshot := commonQuotaFixture()
+			if err := snapshot.Validate(); err != nil {
+				t.Fatal("older observations without components must remain valid", err)
+			}
+			encoded, _ := json.Marshal(snapshot)
+			if strings.Contains(string(encoded), `"`+field+`"`) {
+				t.Fatal("unknown component serialized as an observation")
+			}
+			zero := int64(0)
+			set(&snapshot.Roots[0], &zero)
+			if err := snapshot.Validate(); err != nil {
+				t.Fatal("observed zero rejected", err)
+			}
+			encoded, _ = json.Marshal(snapshot)
+			if !strings.Contains(string(encoded), `"`+field+`":0`) {
+				t.Fatal("observed zero component omitted")
+			}
+			for _, value := range []int64{-1, MaxStorageBytes + 1} {
+				set(&snapshot.Roots[0], &value)
+				if snapshot.Validate() == nil {
+					t.Fatal("unsafe component accepted")
+				}
+			}
+			set(&snapshot.Roots[0], &zero)
+			snapshot.Roots[0].State = "unavailable"
+			if snapshot.Validate() == nil {
+				t.Fatal("unavailable root contains component observations")
+			}
+			home := validFilesystemQuota()
+			set(&home.Roots[0], &zero)
+			if home.Validate() == nil {
+				t.Fatal("common-only components accepted in account quota")
+			}
+		})
+	}
+}
 
 func validFilesystemQuota() FilesystemQuotaSnapshot {
 	used, quota, available := int64(40), int64(50), int64(10)

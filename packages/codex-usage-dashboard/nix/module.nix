@@ -30,6 +30,24 @@ let
   runtimePath = "/run/${runtimeDirectory}";
   stateDirectory = "codex-usage-dashboard";
   historyPath = "/var/lib/${stateDirectory}/account-history.json";
+  storageIndexLock = "/run/codex-storage-index.lock";
+  storageIndexSlice = "codex-storage-index.slice";
+  validStorageIndexMaxAge =
+    let
+      matched = builtins.match "([1-9][0-9]{0,8})(s|m|h)" cfg.storage.indexMaxAge;
+      seconds =
+        if matched == null then
+          0
+        else
+          lib.toInt (builtins.elemAt matched 0)
+          * {
+            s = 1;
+            m = 60;
+            h = 3600;
+          }
+          .${builtins.elemAt matched 1};
+    in
+    seconds >= 3600 && seconds <= 86400;
   # Keep this outside the codex-usage-* unit namespace: operational checks
   # count that namespace as the dashboard plus collector fleet.
   homePreparationService = "codex-dashboard-home-preparation";
@@ -269,10 +287,16 @@ let
       (userHome user)
       "--shared-path"
       "/shared/${user}"
+      "--duc-bin"
+      "${cfg.storage.ducPackage}/bin/duc"
+      "--database-dir"
+      "/var/lib/codex-storage-${user}"
+      "--index-lock"
+      storageIndexLock
+      "--index-max-age"
+      cfg.storage.indexMaxAge
       "--scan-timeout"
-      "20s"
-      "--max-entries"
-      "250000"
+      "1h"
     ];
 
   filesystemQuotaCollectorCommand = escapeShellArgs (
@@ -368,7 +392,7 @@ let
   storageCollectorService =
     user:
     nameValuePair "codex-storage-collector-${user}" {
-      description = "Read-only account storage metadata collector for ${user}";
+      description = "Read-only Duc storage index and directory reporter for ${user}";
       after = [
         "codex-usage-dashboard.service"
         "${homePreparationService}.service"
@@ -383,8 +407,10 @@ let
         SupplementaryGroups = [ ingestGroup ];
         UMask = "0077";
         RemoveIPC = false;
-        # Unlike the app-server collectors, these processes only stat directory
-        # entries. They never launch Codex, read auth files, or write home data.
+        StateDirectory = "codex-storage-${user}";
+        StateDirectoryMode = "0700";
+        # Duc writes only its private index, never source data. It does not
+        # launch Codex or read file contents or authentication files.
         ProtectHome = "tmpfs";
         # RestrictSUIDSGID implicitly blocks openat2 even for O_PATH reads.
         # These metadata-only workers cannot write homes, gain privileges or
@@ -398,9 +424,13 @@ let
         IPAddressDeny = "any";
         Nice = 19;
         IOSchedulingClass = "idle";
+        Slice = storageIndexSlice;
         CPUQuota = "20%";
-        MemoryMax = "256M";
-        TimeoutStartSec = "45s";
+        MemoryMax = "512M";
+        # Each of the two roots has its own one-hour indexing deadline.
+        TimeoutStartSec = "125min";
+        TimeoutStopSec = "5s";
+        KillMode = "control-group";
       };
     };
 
@@ -411,8 +441,8 @@ let
       wantedBy = [ "timers.target" ];
       partOf = [ "codex-usage-dashboard.service" ];
       timerConfig = {
-        # Spread the first round across the fleet instead of starting all home
-        # walks concurrently at deployment or boot.
+        # Spread retry opportunities; a nonblocking shared flock prevents
+        # concurrent indexing and fresh indexes are reused for indexMaxAge.
         OnActiveSec = "${toString (15 + index * 12)}s";
         OnUnitInactiveSec = cfg.storage.interval;
         RandomizedDelaySec = "2min";
@@ -533,10 +563,21 @@ in
         default = "${runtimePath}/storage.sock";
         description = "Dedicated peer-authenticated storage metadata ingest socket.";
       };
+      ducPackage = mkOption {
+        type = types.package;
+        default = pkgs.callPackage ./duc-package.nix { };
+        defaultText = lib.literalExpression "pkgs.callPackage ./duc-package.nix { }";
+        description = "Immutable Duc package, hardened against symlink races and nested mount traversal, used for private per-user metadata indexes.";
+      };
+      indexMaxAge = mkOption {
+        type = types.str;
+        default = "6h";
+        description = "Maximum age of a successful Duc index before refresh, expressed in integer seconds/minutes/hours between one and 24 hours.";
+      };
       interval = mkOption {
         type = types.str;
         default = "15min";
-        description = "systemd timer interval between bounded account storage scans.";
+        description = "Retry/report interval; fresh Duc indexes are reused for indexMaxAge and busy indexing is skipped.";
       };
       common = {
         enable = mkEnableOption "read-only shared /common storage monitoring";
@@ -547,8 +588,8 @@ in
         };
         interval = mkOption {
           type = types.str;
-          default = "1h";
-          description = "Interval between bounded low-priority common directory scans; ZFS totals refresh separately.";
+          default = "30min";
+          description = "Common index retry/report interval; fresh indexes are reused for indexMaxAge and ZFS totals refresh separately.";
         };
       };
       zfs = {
@@ -760,6 +801,10 @@ in
           message = "services.codexUsageDashboard.storage.interval must not be empty";
         }
         {
+          assertion = !cfg.storage.enable || validStorageIndexMaxAge;
+          message = "services.codexUsageDashboard.storage.indexMaxAge must be an integer seconds/minutes/hours duration between one and 24 hours";
+        }
+        {
           assertion = builtins.dirOf cfg.storage.zfs.socket == runtimePath;
           message = "services.codexUsageDashboard.storage.zfs.socket must be inside ${runtimePath}";
         }
@@ -896,7 +941,13 @@ in
       # host-specific dynamic per-user mounts have completed.
       systemd.tmpfiles.rules =
         map (user: "d ${codexHome user} 0700 ${user} ${userGroup user} -") cfg.users
+        ++ lib.optionals cfg.storage.enable [ "f ${storageIndexLock} 0644 root root -" ]
         ++ lib.optionals cfg.cleanup.enable [ "d /run/codex-safe-cleanup 0710 root ${ingestGroup} -" ];
+
+      systemd.slices.codex-storage-index = mkIf cfg.storage.enable {
+        description = "Collective CPU budget for low-priority Duc storage indexing";
+        sliceConfig.CPUQuota = "50%";
+      };
 
       systemd.sockets = lib.optionalAttrs cfg.cleanup.enable (
         builtins.listToAttrs (map cleanupSocket storageUsers)
@@ -1011,7 +1062,7 @@ in
       // lib.optionalAttrs cfg.cleanup.enable (builtins.listToAttrs (map cleanupService storageUsers))
       // lib.optionalAttrs cfg.storage.common.enable {
         codex-common-storage-collector = {
-          description = "Read-only bounded /common directory metadata collector";
+          description = "Read-only Duc /common index and directory reporter";
           after = [ "codex-usage-dashboard.service" ];
           requires = [ "codex-usage-dashboard.service" ];
           partOf = [ "codex-usage-dashboard.service" ];
@@ -1023,11 +1074,19 @@ in
               "common-storage-collector"
               "--socket"
               cfg.storage.socket
+              "--duc-bin"
+              "${cfg.storage.ducPackage}/bin/duc"
+              "--database-dir"
+              "/var/lib/codex-common-storage"
+              "--index-lock"
+              storageIndexLock
+              "--index-max-age"
+              cfg.storage.indexMaxAge
               "--scan-timeout"
-              "20s"
-              "--max-entries"
-              "250000"
+              "2h"
             ];
+            StateDirectory = "codex-common-storage";
+            StateDirectoryMode = "0700";
             ProtectHome = true;
             InaccessiblePaths = [ "-/shared" ];
             BindReadOnlyPaths = [ "/common" ];
@@ -1038,9 +1097,12 @@ in
             UMask = "0077";
             Nice = 19;
             IOSchedulingClass = "idle";
+            Slice = storageIndexSlice;
             CPUQuota = "20%";
-            MemoryMax = "256M";
-            TimeoutStartSec = "45s";
+            MemoryMax = "512M";
+            TimeoutStartSec = "125min";
+            TimeoutStopSec = "5s";
+            KillMode = "control-group";
           };
         };
       };

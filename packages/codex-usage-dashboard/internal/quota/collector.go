@@ -100,13 +100,26 @@ func Run(ctx context.Context, cfg Config) error {
 // /common. Configuration fixes the dataset; input cannot choose properties.
 func collectCommon(ctx context.Context, cfg Config, query zfsQuery) model.CommonFilesystemQuotaSnapshot {
 	root := unavailableRoot("common", "/common", cfg.CommonDataset, "dataset")
-	properties, err := queryBounded(ctx, query, cfg.ZFSBin, cfg.CommonDataset, []string{"referenced", "used", "refquota", "quota", "available"}, nil)
+	properties, err := queryBounded(ctx, query, cfg.ZFSBin, cfg.CommonDataset,
+		[]string{"referenced", "used", "refquota", "quota", "available", "usedbydataset", "usedbysnapshots", "usedbychildren", "usedbyrefreservation"}, nil)
 	if err == nil {
 		if observed, queryErr := datasetRoot("common", "/common", cfg.CommonDataset, properties); queryErr == nil {
-			// Unlike an account home with a refquota, common is host storage.
-			// Include snapshots/children in unlimited dataset capacity usage.
-			if observed.QuotaKind == "none" {
-				observed.UsedBytes, queryErr = propertyBytes(properties, "used", false)
+			// Host storage reports total consumption, separately from the live
+			// dataset. Account homes retain their refquota/referenced semantics.
+			for _, component := range []struct {
+				property string
+				value    **int64
+			}{
+				{"used", &observed.UsedBytes},
+				{"usedbydataset", &observed.DatasetBytes},
+				{"usedbysnapshots", &observed.SnapshotBytes},
+				{"usedbychildren", &observed.ChildDatasetBytes},
+				{"usedbyrefreservation", &observed.ReservationBytes},
+			} {
+				*component.value, queryErr = propertyBytes(properties, component.property, false)
+				if queryErr != nil {
+					break
+				}
 			}
 			if queryErr == nil {
 				root = observed

@@ -32,6 +32,8 @@ type StorageSnapshot struct {
 type StorageRoot struct {
 	Label          string             `json:"label"`
 	Path           string             `json:"path"`
+	Scanner        string             `json:"scanner,omitempty"`
+	IndexedAt      *time.Time         `json:"indexedAt,omitempty"`
 	State          string             `json:"state"`
 	AllocatedBytes int64              `json:"allocatedBytes"`
 	ApparentBytes  int64              `json:"apparentBytes"`
@@ -87,6 +89,19 @@ func (s StorageSnapshot) Validate() error {
 }
 
 func validateStorageRoot(root StorageRoot, nodes *int) error {
+	if root.Scanner != "" && root.Scanner != "duc" {
+		return errors.New("invalid storage scanner")
+	}
+	if root.Scanner == "duc" {
+		if root.State != "unavailable" && root.IndexedAt == nil {
+			return errors.New("Duc storage root has no index completion time")
+		}
+		if root.IndexedAt != nil && (root.IndexedAt.IsZero() || root.IndexedAt.Year() < 2000 || root.IndexedAt.Year() > 3000) {
+			return errors.New("invalid storage index completion time")
+		}
+	} else if root.IndexedAt != nil {
+		return errors.New("index completion time requires Duc scanner")
+	}
 	if !storageNumbersValid(root.AllocatedBytes, root.ApparentBytes, root.Entries, root.SkippedEntries) {
 		return errors.New("invalid storage totals")
 	}

@@ -84,6 +84,10 @@ func cloneFilesystemQuotaSnapshot(snapshot model.FilesystemQuotaSnapshot) model.
 		copy.Roots[i].QuotaBytes = cloneQuotaBytes(root.QuotaBytes)
 		copy.Roots[i].AvailableBytes = cloneQuotaBytes(root.AvailableBytes)
 		copy.Roots[i].FilesystemAvailableBytes = cloneQuotaBytes(root.FilesystemAvailableBytes)
+		copy.Roots[i].DatasetBytes = cloneQuotaBytes(root.DatasetBytes)
+		copy.Roots[i].SnapshotBytes = cloneQuotaBytes(root.SnapshotBytes)
+		copy.Roots[i].ChildDatasetBytes = cloneQuotaBytes(root.ChildDatasetBytes)
+		copy.Roots[i].ReservationBytes = cloneQuotaBytes(root.ReservationBytes)
 	}
 	return copy
 }

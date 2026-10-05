@@ -110,12 +110,12 @@
             <button id="storage-refresh" class="quiet-button" type="button">Refresh snapshot</button>
           </div>
         </header>
-        <p id="storage-copy" class="storage-copy">Accounts are ranked by authoritative home ZFS usage. Home used, quota and free space come from filesystem accounting, independently of bounded directory scans.</p>
+        <p id="storage-copy" class="storage-copy">Accounts are ranked by authoritative home ZFS usage. Home used, quota and free space come from filesystem accounting, independently of cached Duc directory indexes.</p>
         <div class="storage-view-meta">
           <span id="storage-count">— users</span>
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
         </div>
-        <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Directory breakdowns scan <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Partial scans are lower bounds, not quota totals. Refreshing only reads cached reports.</p>
+        <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Background Duc indexes measure <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Completed indexes with skipped entries are lower bounds, not quota totals. Interrupted scans keep the previous index; missing indexes are unknown. Refreshing only reads cached reports.</p>
         <p class="storage-scope-copy">Each user's safe cleanup button prunes unused uv cache entries only. Cached project environments may be recreated later; project files, local virtual environments, build targets and history are untouched. Busy caches are skipped without stopping apps. Cleanup requires confirmation and is disabled in previews.</p>
         <div id="storage-demo-banner" class="demo-banner" hidden>Preview storage data is active. No user information is being shown.</div>
         <div id="storage-common" class="storage-common" role="region" aria-label="Common host storage" aria-busy="false">
@@ -131,7 +131,7 @@
 
     <footer>
       <p id="capacity-footer">Usage is rounded to whole percentages; 0% can mean less than 0.5%.</p>
-      <p id="storage-footer" hidden>ZFS accounting determines quota usage and available space. Directory “Allocated” is an inode-block estimate, not unique ZFS physical usage; “Apparent” is logical file size. Directory bars use the measured root, and only the largest retained children are shown. Unscanned directories are unknown. Filesystem free is shared capacity, never added across accounts.</p>
+      <p id="storage-footer" hidden>ZFS accounting determines quota usage and available space; /common separates live dataset data from snapshots. Duc directory “Allocated” is an inode-block estimate, not unique ZFS physical usage; “Apparent” is logical file size. Index dates show the last completed traversal, not live usage. Directory bars use the measured root, and only the largest retained children are shown. Missing indexes are unknown. Filesystem free is shared capacity, never added across accounts.</p>
     </footer>
   </div>
   <noscript>This dashboard requires JavaScript to display live account status.</noscript>

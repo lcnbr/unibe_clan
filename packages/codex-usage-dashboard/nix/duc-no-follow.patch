@@ -1,0 +1,280 @@
+--- a/src/libduc/index.c
++++ b/src/libduc/index.c
+@@ -17,6 +17,8 @@
+ #include <time.h>
+ #include <sys/time.h>
+ #include <unistd.h>
++#include <sys/syscall.h>
++#include <linux/openat2.h>
+ #ifdef HAVE_FNMATCH_H
+ #include <fnmatch.h>
+ #endif
+@@ -67,6 +69,7 @@
+ 	struct scanner *parent;
+ 	int depth;
+ 	DIR *d;
++	int saved_cwd;
+ 	struct buffer *buffer;
+ 	struct duc *duc;
+ 	struct duc_index_req *req;
+@@ -77,6 +80,38 @@
+ 
+ static void scanner_free(struct scanner *scanner);
+ 
++/* Pin every scanned directory. The requested root may itself be a mount,
++ * but recursive opens must never follow symlinks or cross any mount (including
++ * same-device bind mounts). Unsupported kernels fail closed, without fallback. */
++static int scanner_open(struct scanner *parent, const char *path)
++{
++	struct open_how how = {
++		.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW,
++		.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
++	};
++	if(parent) how.resolve |= RESOLVE_BENEATH | RESOLVE_NO_XDEV;
++	return syscall(SYS_openat2, parent ? dirfd(parent->d) : AT_FDCWD,
++		path, &how, sizeof(how));
++}
++
++/* O_PATH|O_NOFOLLOW returns a symlink's own inode without following it,
++ * while NO_XDEV also excludes regular-file bind mounts from metadata totals. */
++static int scanner_stat(struct scanner *parent, const char *path, struct stat *st)
++{
++	struct open_how how = {
++		.flags = O_PATH | O_NOFOLLOW | O_CLOEXEC,
++		.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
++			RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV,
++	};
++	int fd = syscall(SYS_openat2, dirfd(parent->d), path, &how, sizeof(how));
++	if(fd == -1) return -1;
++	int r = fstat(fd, st);
++	int saved_errno = errno;
++	close(fd);
++	errno = saved_errno;
++	return r;
++}
++
+ 
+ duc_index_req *duc_index_req_new(duc *duc)
+ {
+@@ -368,6 +403,7 @@
+ {
+ 	struct scanner *scanner;
+ 	scanner = duc_malloc0(sizeof *scanner);
++	scanner->saved_cwd = -1;
+ 
+ 	struct stat st2;
+ 	struct duc_devino devino_parent = { 0, 0 };
+@@ -387,11 +423,39 @@
+ 		st = &st2;
+ 	}
+ 	
+-	scanner->d = opendir(path);
++	int fd = scanner_open(scanner_parent, path);
++	if(fd == -1) {
++		/* Mount boundaries are intentionally outside the indexed scope. */
++		if(!scanner_parent || errno != EXDEV)
++			duc_log(duc, DUC_LOG_WRN, "Error securely opening %s: %s", path, strerror(errno));
++		goto err;
++	}
++	struct stat opened;
++	if(fstat(fd, &opened) == -1) {
++		duc_log(duc, DUC_LOG_WRN, "Error statting open directory %s: %s", path, strerror(errno));
++		close(fd);
++		goto err;
++	}
++	if(opened.st_dev != st->st_dev || opened.st_ino != st->st_ino) {
++		duc_log(duc, DUC_LOG_WRN, "Directory changed while opening %s", path);
++		close(fd);
++		goto err;
++	}
++	st2 = opened;
++	st = &st2;
++	scanner->d = fdopendir(fd);
+ 	if(scanner->d == NULL) {
+-		report_skip(duc, path, strerror(errno));
++		duc_log(duc, DUC_LOG_WRN, "Error opening directory stream %s: %s", path, strerror(errno));
++		close(fd);
+ 		goto err;
+ 	}
++	if(!scanner_parent) {
++		scanner->saved_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++		if(scanner->saved_cwd == -1) {
++			duc_log(duc, DUC_LOG_WRN, "Error saving working directory: %s", strerror(errno));
++			goto err;
++		}
++	}
+ 	
+ 	scanner->duc = duc;
+ 	scanner->parent = scanner_parent;
+@@ -410,6 +474,7 @@
+ 	return scanner;
+ 
+ err:
++	if(scanner->saved_cwd != -1) close(scanner->saved_cwd);
+ 	if(scanner->d) closedir(scanner->d);
+ 	if(scanner) free(scanner);
+ 	return NULL;
+@@ -426,7 +491,7 @@
+ 	report->dir_count ++;
+ 	duc_size_accum(&report->size, &scanner_dir->ent.size);
+ 
+-	r = chdir(scanner_dir->ent.name);
++	r = fchdir(dirfd(scanner_dir->d));
+ 	if(r != 0) {
+ 		report_skip(duc, scanner_dir->ent.name, strerror(errno));
+ 		return;
+@@ -435,7 +500,13 @@
+ 	/* Iterate directory entries */
+ 
+ 	struct dirent *e;
+-	while( (e = readdir(scanner_dir->d)) != NULL) {
++	while(1) {
++		errno = 0;
++		e = readdir(scanner_dir->d);
++		if(e == NULL) {
++			if(errno) duc_log(duc, DUC_LOG_WRN, "Error reading directory: %s", strerror(errno));
++			break;
++		}
+ 
+ 		/* Skip . and .. */
+ 
+@@ -457,9 +528,10 @@
+ 		 * See the readdir() man page for more details */
+ 
+ 		struct stat st_ent;
+-		int r = lstat(name, &st_ent);
++		int r = scanner_stat(scanner_dir, name, &st_ent);
+ 		if(r == -1) {
+-			duc_log(duc, DUC_LOG_WRN, "Error statting %s: %s", name, strerror(errno));
++			if(errno != EXDEV)
++				duc_log(duc, DUC_LOG_WRN, "Error securely statting %s: %s", name, strerror(errno));
+ 			continue;
+ 		}
+ 
+@@ -499,7 +571,7 @@
+ 
+ 		if((ent.type == DUC_FILE_TYPE_DIR) && (req->flags & DUC_INDEX_XDEV) &&
+ 		   (st_ent.st_dev != req->dev)) {
+-			report_skip(duc, name, "Not crossing file system boundaries");
++			/* A foreign mounted filesystem is outside the index scope. */
+ 			continue;
+ 		}
+ 
+@@ -541,7 +613,7 @@
+ 		}
+ 	}
+ 
+-	r = chdir("..");
++	r = fchdir(scanner_dir->parent ? dirfd(scanner_dir->parent->d) : scanner_dir->saved_cwd);
+ 	if(r != 0) {
+ 		report_skip(duc, scanner_dir->ent.name, strerror(errno));
+ 		return;
+@@ -596,6 +668,7 @@
+ 
+ 	buffer_free(scanner->buffer);
+ 	closedir(scanner->d);
++	if(scanner->saved_cwd != -1) close(scanner->saved_cwd);
+ 	duc_free(scanner->ent.name);
+ 	duc_free(scanner);
+ }
+@@ -676,6 +749,12 @@
+ 		scanner_scan(scanner);
+ 		gettimeofday(&report->time_stop, NULL);
+ 		scanner_free(scanner);
++	} else {
++		/* A root that could not be securely opened is not an empty tree. */
++		duc->err = DUC_E_UNKNOWN;
++		free(report);
++		free(path_canon);
++		return NULL;
+ 	}
+ 	
+ 	/* Store report */
+@@ -702,4 +781,3 @@
+ /*
+  * End
+  */
+-
+--- a/src/duc/cmd-json.c
++++ b/src/duc/cmd-json.c
+@@ -32,14 +32,18 @@
+ static void print_escaped(const char *s)
+ {
+ 	while(*s) {
+-		switch(*s) {
+-			case '"': printf("\""); break;
+-			case '\t': putchar('\t'); break;
+-			case '\n': putchar('\n'); break;
+-			case '\r': putchar('\r'); break;
+-			default: putchar(*s); break;
++		unsigned char c = (unsigned char)*s++;
++		switch(c) {
++			case '"': printf("\\\""); break;
++			case '\\': printf("\\\\"); break;
++			case '\t': printf("\\t"); break;
++			case '\n': printf("\\n"); break;
++			case '\r': printf("\\r"); break;
++			default:
++				if(c < 0x20) printf("\\u%04x", c);
++				else putchar(c);
++				break;
+ 		}
+-		s++;
+ 	}
+ }
+ 
+@@ -55,11 +59,11 @@
+ 
+ 		off_t size = duc_get_size(&e->size, st);
+ 
+-		if (!first) printf(",\n");
+-
+ 		if(e->type == DUC_FILE_TYPE_DIR && size>= min_size) {
+ 			duc_dir *dir_child = duc_dir_openent(dir, e);
+ 			if(dir_child) {
++				if(!first) printf(",\n");
++				first = false;
+ 				indent(depth);
+ 				printf("{\n");
+ 
+@@ -92,6 +96,8 @@
+ 			duc_dir_close(dir_child);
+ 		} else {
+ 			if(!ex_files && size >= min_size) {
++				if(!first) printf(",\n");
++				first = false;
+ 				indent(depth);
+ 				printf("{\n");
+ 
+@@ -110,7 +116,6 @@
+ 				printf("}");
+ 			}
+ 		}
+-		first = false;
+ 	}
+ }
+ 
+--- a/src/duc/cmd-index.c
++++ b/src/duc/cmd-index.c
+@@ -106,9 +106,12 @@
+ 		report = duc_index(req, argv[i], index_flags);
+ 		if(report == NULL) {
+ 			duc_log(duc, DUC_LOG_WRN, "%s", duc_strerror(duc));
++			r = -1;
+ 			continue;
+ 		}
+ 
++		if(duc_error(duc) != DUC_OK) r = -1;
++
+ 		char siz_apparent[32], siz_actual[32];
+ 		duc_human_size(&report->size, DUC_SIZE_TYPE_APPARENT, opt_bytes, siz_apparent, sizeof siz_apparent);
+ 		duc_human_size(&report->size, DUC_SIZE_TYPE_ACTUAL,   opt_bytes, siz_actual,   sizeof siz_actual);
+@@ -139,7 +142,7 @@
+ 	duc_close(duc);
+ 	duc_index_req_free(req);
+ 
+-	return 0;
++	return r;
+ }
+ 
+ 

@@ -36,6 +36,10 @@ type Config struct {
 	Roots       []RootConfig
 	ScanTimeout time.Duration
 	MaxEntries  int
+	DucBin      string
+	DatabaseDir string
+	IndexLock   string
+	IndexMaxAge time.Duration
 }
 
 // Run performs one bounded scan and publishes it. Scheduling is owned by the
@@ -104,6 +108,9 @@ func ScanCommon(ctx context.Context, cfg Config) (model.CommonStorageSnapshot, e
 }
 
 func scan(ctx context.Context, cfg Config, common bool) (model.StorageSnapshot, error) {
+	if cfg.DucBin != "" {
+		return scanDuc(ctx, cfg, common)
+	}
 	if (!common && cfg.Username == "") || (common && cfg.Username != "") || len(cfg.Roots) == 0 || len(cfg.Roots) > model.MaxStorageRoots || (common && len(cfg.Roots) != 1) {
 		return model.StorageSnapshot{}, errors.New("storage account and roots are required")
 	}

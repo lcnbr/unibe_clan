@@ -13,6 +13,7 @@ const (
 	// to bound work on the multi-terabyte host dataset. Account scans remain
 	// every fifteen minutes and retain their independent freshness threshold.
 	commonStorageStaleAfter = 2 * time.Hour
+	ducStorageStaleAfter    = 14 * time.Hour
 )
 
 type storageObservation struct {
@@ -79,7 +80,7 @@ func (h *Hub) ApplyCommonStorage(uid uint32, snapshot model.CommonStorageSnapsho
 		return errors.New("common storage peer identity mismatch")
 	}
 	now := h.now().UTC()
-	if snapshot.ObservedAt.After(now.Add(5*time.Minute)) || snapshot.ObservedAt.Before(now.Add(-24*time.Hour)) {
+	if !storageTimesValid(snapshot.Roots, snapshot.ObservedAt, now) {
 		return errors.New("common storage timestamp outside allowed range")
 	}
 	if h.commonStorage != nil && snapshot.ObservedAt.Before(h.commonStorage.snapshot.ObservedAt) {
@@ -102,7 +103,7 @@ func (h *Hub) ApplyStorage(uid uint32, snapshot model.StorageSnapshot) error {
 		return errors.New("storage peer identity mismatch")
 	}
 	now := h.now().UTC()
-	if snapshot.ObservedAt.After(now.Add(5*time.Minute)) || snapshot.ObservedAt.Before(now.Add(-24*time.Hour)) {
+	if !storageTimesValid(snapshot.Roots, snapshot.ObservedAt, now) {
 		return errors.New("storage observation timestamp outside allowed range")
 	}
 	if h.storage == nil {
@@ -147,7 +148,7 @@ func (h *Hub) StorageStatus() StorageResponse {
 			seenAt := observed.seenAt
 			user.Storage = &copied
 			user.LastSeenAt = &seenAt
-			user.Stale = now.Sub(observed.seenAt) > storageStaleAfter || now.Sub(copied.ObservedAt) > storageStaleAfter
+			user.Stale = storageReportStale(copied.Roots, copied.ObservedAt, seenAt, now, storageStaleAfter)
 		}
 		if observed, exists := h.filesystemQuota[username]; exists {
 			copied := cloneFilesystemQuotaSnapshot(observed.snapshot)
@@ -162,7 +163,7 @@ func (h *Hub) StorageStatus() StorageResponse {
 			copied := cloneCommonStorageSnapshot(h.commonStorage.snapshot)
 			seenAt := h.commonStorage.seenAt
 			common.Storage, common.LastSeenAt = &copied, &seenAt
-			common.Stale = now.Sub(seenAt) > commonStorageStaleAfter || now.Sub(copied.ObservedAt) > commonStorageStaleAfter
+			common.Stale = storageReportStale(copied.Roots, copied.ObservedAt, seenAt, now, commonStorageStaleAfter)
 		}
 		if h.commonFilesystemQuota != nil {
 			copied := cloneCommonFilesystemQuotaSnapshot(h.commonFilesystemQuota.snapshot)
@@ -185,9 +186,44 @@ func cloneStorageSnapshot(snapshot model.StorageSnapshot) model.StorageSnapshot 
 	copy.Roots = make([]model.StorageRoot, len(snapshot.Roots))
 	for i, root := range snapshot.Roots {
 		copy.Roots[i] = root
+		if root.IndexedAt != nil {
+			indexedAt := *root.IndexedAt
+			copy.Roots[i].IndexedAt = &indexedAt
+		}
 		copy.Roots[i].Directories = cloneStorageDirectories(root.Directories)
 	}
 	return copy
+}
+
+func storageTimesValid(roots []model.StorageRoot, observedAt, now time.Time) bool {
+	if observedAt.After(now.Add(5*time.Minute)) || observedAt.Before(now.Add(-24*time.Hour)) {
+		return false
+	}
+	for _, root := range roots {
+		if root.IndexedAt != nil && (root.IndexedAt.After(now.Add(5*time.Minute)) || root.IndexedAt.After(observedAt.Add(5*time.Minute))) {
+			return false
+		}
+	}
+	return true
+}
+
+// Re-publishing a cached Duc report is a heartbeat, not a fresh measurement.
+// Judge its age by successful index completion, independently for every root.
+func storageReportStale(roots []model.StorageRoot, observedAt, seenAt, now time.Time, legacyTTL time.Duration) bool {
+	for _, root := range roots {
+		ttl, measuredAt := legacyTTL, observedAt
+		if root.Scanner == "duc" {
+			ttl = ducStorageStaleAfter
+			if root.IndexedAt == nil {
+				return true
+			}
+			measuredAt = *root.IndexedAt
+		}
+		if now.Sub(seenAt) > ttl || now.Sub(measuredAt) > ttl {
+			return true
+		}
+	}
+	return len(roots) == 0
 }
 
 func cloneStorageDirectories(directories []model.StorageDirectory) []model.StorageDirectory {

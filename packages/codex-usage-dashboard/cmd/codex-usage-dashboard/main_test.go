@@ -228,6 +228,51 @@ func TestStorageCollectorRejectsUnsafeConfiguration(t *testing.T) {
 	}
 }
 
+func TestDucCollectorArgumentValidation(t *testing.T) {
+	const binary = "/nix/store/test-duc/bin/duc"
+	const database = "/var/lib/codex-storage-alice"
+	const lock = "/run/codex-storage-index.lock"
+	for _, test := range []struct {
+		name, binary, database, lock string
+		timeout, maxAge              time.Duration
+		valid                        bool
+	}{
+		{"pinned account", binary, database, lock, time.Hour, 6 * time.Hour, true},
+		{"pinned common", binary, "/var/lib/codex-common-storage", lock, 2 * time.Hour, 6 * time.Hour, true},
+		{"legacy", "", "", "", 20 * time.Second, 6 * time.Hour, true},
+		{"relative binary", "duc", database, lock, time.Hour, 6 * time.Hour, false},
+		{"unclean binary", "/usr/../bin/duc", database, lock, time.Hour, 6 * time.Hour, false},
+		{"no binary", "", database, lock, time.Hour, 6 * time.Hour, false},
+		{"home state", binary, "/home/alice/.duc", lock, time.Hour, 6 * time.Hour, false},
+		{"foreign state", binary, "/var/lib/codex-storage-bob", lock, time.Hour, 6 * time.Hour, false},
+		{"foreign lock", binary, database, "/tmp/lock", time.Hour, 6 * time.Hour, false},
+		{"short refresh", binary, database, lock, time.Hour, time.Minute, false},
+		{"long refresh", binary, database, lock, time.Hour, 25 * time.Hour, false},
+		{"long index", binary, database, lock, 3 * time.Hour, 6 * time.Hour, false},
+		{"zero index", binary, database, lock, 0, 6 * time.Hour, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			expected := database
+			if test.name == "pinned common" {
+				expected = "/var/lib/codex-common-storage"
+			}
+			err := validateDucArguments(test.binary, test.database, test.lock, expected, test.timeout, test.maxAge)
+			if (err == nil) != test.valid {
+				t.Fatalf("error = %v, valid = %v", err, test.valid)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"--username", "alice", "--duc-bin", binary, "--database-dir", "/home/alice", "--index-lock", lock},
+		{"--username", "alice", "--database-dir", database, "--index-lock", lock},
+		{"--username", "alice", "--duc-bin", binary, "--database-dir", database, "--index-lock", lock, "--scan-timeout", "3h"},
+	} {
+		if err := runStorageCollector(context.Background(), args, io.Discard); err == nil {
+			t.Fatalf("unsafe Duc arguments accepted: %v", args)
+		}
+	}
+}
+
 func TestServeRejectsUnsafeFilesystemQuotaSocketBeforeUserLookup(t *testing.T) {
 	for _, test := range []struct {
 		name string

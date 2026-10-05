@@ -1637,13 +1637,18 @@ function renderFilesystemQuota(user, label) {
 }
 
 function renderStorageScanFreshness(user, totals, common = false) {
-  const stale = storageLogic.isStale(user, Date.now(), (common ? 120 : 35) * 60 * 1000);
+  const indexed = storageLogic.hasDucIndex(user);
+  const stale = storageLogic.isStale(user, Date.now(), storageLogic.scanMaxAge(user, common));
   const freshness = node("span", "storage-freshness storage-scan-freshness");
-  let badgeText = !user.storage ? "Awaiting scan" : totals.knownRoots === 0 ? "Scan unavailable"
+  let badgeText = !user.storage ? "Awaiting index" : totals.knownRoots === 0 ? "Index unavailable"
     : totals.partial ? "Partial scan" : "Complete scan";
-  if (stale && totals.knownRoots > 0) badgeText = "Stale scan";
+  if (indexed && totals.knownRoots > 0) {
+    const unavailable = user.storage.roots.some((root) => !root || !["ok", "partial"].includes(root.state));
+    badgeText = unavailable ? "Some indexes unavailable" : totals.partial ? "Completed index · skipped entries" : "Complete cached index";
+  }
+  if (stale && totals.knownRoots > 0) badgeText = indexed ? "Cached index needs refresh" : "Stale scan";
   freshness.append(node("span", `status-pill${stale || totals.partial ? " warning" : ""}`, badgeText),
-    storageObserved(user.storage && user.storage.observedAt, "No scan saved"));
+    storageObserved(indexed ? storageLogic.indexObservedAt(user) : user.storage && user.storage.observedAt, "No complete index saved"));
   return freshness;
 }
 
@@ -1699,6 +1704,15 @@ function renderStorageRoot(user, root) {
   summary.append(identity, storageMetric("Allocated", allocated, partial), storageMetric("Apparent", apparent, partial));
   wrapper.append(summary);
   const content = node("div", "storage-root-content");
+  if (root.scanner === "duc") {
+    const indexCopy = node("p", "storage-root-meta", allocated === null && apparent === null
+      ? "No completed Duc index is available. A background scan may be waiting or rebuilding; directory sizes are unknown, not zero."
+      : partial
+        ? "Duc cached index · completed readable-tree traversal with skipped entries at the time below. Sizes are lower bounds, not a stopped scan prefix."
+        : "Duc cached index · complete traversal at the time below. Refreshes run in the background; this is not a live or atomic snapshot.");
+    if (allocated !== null || apparent !== null) indexCopy.append(" ", storageObserved(root.indexedAt, "Index time unavailable"));
+    content.append(indexCopy);
+  }
   const limitReason = storageLogic.scanLimitText(root);
   if (allocated === null && apparent === null) {
     if (limitReason) content.append(node("p", "storage-root-meta", limitReason));
@@ -1709,15 +1723,19 @@ function renderStorageRoot(user, root) {
     const scanCopy = [];
     if (entries !== null) scanCopy.push(`${entries.toLocaleString()} entries measured`);
     if (skipped !== null && skipped > 0) scanCopy.push(`${skipped.toLocaleString()} entries skipped`);
-    if (partial) scanCopy.push("Partial scan: sizes are lower bounds");
+    if (partial) scanCopy.push(root.scanner === "duc" ? "Completed index with omissions: sizes are lower bounds" : "Partial scan: sizes are lower bounds");
     if (limitReason) scanCopy.push(limitReason);
     if (scanCopy.length) content.append(node("p", "storage-root-meta", scanCopy.join(" · ")));
     const children = storageLogic.directories(root);
-    if (children.length) {
+    if (children.length && (!partial || root.scanner === "duc")) {
       children.forEach((directory) => content.append(renderStorageDirectory(user, root, directory, allocated, partial)));
-      content.append(node("p", "storage-retained-copy", "Largest retained directories shown. Files directly in this root are included in its total."));
+      content.append(node("p", "storage-retained-copy", partial
+        ? "Directories ranked by measured size; skipped entries can change this order. Files directly in this root are included in its measured total."
+        : "Largest retained directories shown. Files directly in this root are included in its total."));
     } else {
-      content.append(node("p", "storage-empty", "No directory breakdown is available; files may still contribute to this total."));
+      content.append(node("p", "storage-empty", partial && root.scanner !== "duc"
+        ? "This older scan stopped before completion. Its prefix is not ranked as the largest directories; a complete index is needed."
+        : "No directory breakdown is available; files may still contribute to this total."));
     }
   }
   wrapper.append(content);
@@ -1739,20 +1757,28 @@ function renderStorageCommon() {
   freshness.append(node("span", `status-pill${stale || !known ? " warning" : ""}`,
     !known ? "Awaiting accounting" : stale ? "Stale accounting" : "ZFS accounting"),
     storageObserved(common && common.filesystemQuota && common.filesystemQuota.observedAt, "No quota report"));
-  summary.append(identity, storageMetric("Dataset used", storageLogic.quotaMeasurement(quota, "usedBytes")),
+  summary.append(identity, storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")),
     storageTextMetric("Dataset quota", storageLogic.quotaLimitText(quota)),
     storageMetric(storageLogic.quotaUnlimited(quota) ? "Filesystem free" : "Available", storageLogic.quotaFree(quota)), freshness);
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
-  content.append(node("p", "storage-root-meta", "Authoritative ZFS dataset usage includes snapshots and child datasets; directory estimates below measure the live tree only. This is not a per-user quota. Shared filesystem free space is not reserved for this directory and is never added to account totals. No cleanup action is available here."));
+  content.append(node("p", "storage-root-meta", "Total used includes live dataset data, snapshots, child datasets and unused reservation space. The ZFS components below are authoritative; the cached directory index measures only the accessible live tree and can differ. This is not a per-user quota. Shared filesystem free space is not reserved for this directory and is never added to account totals. No cleanup action is available here."));
+  const components = node("div", "storage-quota-metrics");
+  components.append(storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
+    storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")));
+  for (const [label, field] of [["Child datasets", "childDatasetBytes"], ["Unused reservation", "reservationBytes"]]) {
+    const value = storageLogic.quotaMeasurement(quota, field);
+    if (value !== null && value > 0) components.append(storageMetric(label, value));
+  }
+  content.append(components);
   if (quota && typeof quota.dataset === "string") content.append(node("p", "storage-quota-dataset", `Dataset: ${quota.dataset}`));
   const heading = node("div", "storage-breakdown-heading");
   const totals = { knownRoots: root && storageLogic.rootMeasurement(root, "allocatedBytes") !== null ? 1 : 0,
     partial: !root || root.state !== "ok" || root.complete !== true };
-  heading.append(node("h3", "storage-breakdown-title", "Directory breakdown · estimates"), renderStorageScanFreshness(common || {}, totals, true));
+  heading.append(node("h3", "storage-breakdown-title", "Live directory breakdown · cached index"), renderStorageScanFreshness(common || {}, totals, true));
   content.append(heading);
   if (root) content.append(renderStorageRoot({ username: "host" }, root));
-  else content.append(node("p", "storage-empty", "No /common directory report has been saved yet. Its size is unknown, not zero."));
+  else content.append(node("p", "storage-empty", "No complete /common directory index has been saved yet. Background indexing may still be running; directory sizes are unknown, not zero."));
   wrapper.append(content);
   storageCommonRoot.replaceChildren(wrapper);
 }
@@ -1876,9 +1902,8 @@ function renderStorageUser(user) {
   identity.append(node("span", "storage-account", email || "No current OpenAI account reported"));
   const biggest = storageLogic.largestDirectory(user);
   if (biggest) {
-    const label = totals.partial ? "Largest measured directory" : "Largest directory";
-    const lowerBound = totals.partial;
-    identity.append(node("span", "storage-biggest", `${label}: ${biggest.root.label}/${biggest.entry.path} · ${lowerBound ? "≥ " : ""}${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
+    const label = storageLogic.hasDucIndex(user) ? "Largest indexed directory" : "Largest directory in complete scans";
+    identity.append(node("span", "storage-biggest", `${label}: ${biggest.root.label}/${biggest.entry.path} · ${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
   }
   const freshness = node("span", "storage-freshness storage-quota-freshness");
   const badgeText = !user.filesystemQuota ? "Awaiting quota" : !quotaKnown ? "Quota unavailable" : quotaStale ? "Stale quota" : "ZFS accounting";
@@ -1895,7 +1920,7 @@ function renderStorageUser(user) {
   quotaRoots.append(renderFilesystemQuota(user, "home"), renderFilesystemQuota(user, "shared"));
   content.append(quotaRoots);
   const scanHeading = node("div", "storage-breakdown-heading");
-  scanHeading.append(node("h3", "storage-breakdown-title", "Directory breakdown · estimates"), renderStorageScanFreshness(user, totals));
+  scanHeading.append(node("h3", "storage-breakdown-title", "Directory breakdown · cached index"), renderStorageScanFreshness(user, totals));
   content.append(scanHeading);
   const roots = storageLogic.roots(user);
   if (roots.length) {
@@ -1904,7 +1929,7 @@ function renderStorageUser(user) {
       content.append(node("p", "storage-root-meta", "A configured directory is missing from this snapshot; its size is unknown."));
     }
   } else {
-    content.append(node("p", "storage-empty", "No storage snapshot has been saved for this user yet. Background scans run independently of this page."));
+    content.append(node("p", "storage-empty", "No complete storage index has been saved for this user yet. Background indexing runs independently of this page; missing sizes are unknown, not zero."));
   }
   wrapper.append(content);
   return wrapper;

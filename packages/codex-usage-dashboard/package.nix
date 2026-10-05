@@ -2,8 +2,12 @@
   buildGoModule,
   lib,
   nodejs,
+  duc,
 }:
 
+let
+  storageDuc = import ./nix/duc-package.nix { inherit duc; };
+in
 buildGoModule rec {
   pname = "codex-usage-dashboard";
   version = "0.1.0";
@@ -12,7 +16,7 @@ buildGoModule rec {
   vendorHash = null;
 
   subPackages = [ "cmd/codex-usage-dashboard" ];
-  nativeCheckInputs = [ nodejs ];
+  nativeCheckInputs = [ nodejs storageDuc ];
   ldflags = [
     "-s"
     "-w"
@@ -22,6 +26,7 @@ buildGoModule rec {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
+    export DUC_TEST_BIN=${storageDuc}/bin/duc
     go test ./...
     node --check internal/web/static/assets/account_logic.js
     node --check internal/web/static/assets/storage_logic.js

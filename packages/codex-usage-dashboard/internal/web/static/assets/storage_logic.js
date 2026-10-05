@@ -35,7 +35,26 @@
     if (!root || !["ok", "partial"].includes(root.state) || (root.state === "partial" && root.entries === 0)) {
       return null;
     }
+    if (root.scanner === "duc" && root.state === "partial" &&
+      (root.scanLimit || typeof root.indexedAt !== "string" || !Number.isFinite(Date.parse(root.indexedAt)))) return null;
     return bytes(root[key]);
+  }
+
+  function hasDucIndex(user) {
+    const report = user && user.storage;
+    return Boolean(report && Array.isArray(report.roots) && report.roots.some((root) => root && root.scanner === "duc"));
+  }
+
+  function scanMaxAge(user, common = false) {
+    return (hasDucIndex(user) ? 14 * 60 : common ? 120 : 35) * 60 * 1000;
+  }
+
+  function indexObservedAt(user) {
+    const report = user && user.storage;
+    const indexed = report && Array.isArray(report.roots)
+      ? report.roots.filter((root) => root && root.scanner === "duc" && ["ok", "partial"].includes(root.state))
+        .map((root) => root.indexedAt).filter((value) => typeof value === "string" && Number.isFinite(Date.parse(value))) : [];
+    return indexed.length ? indexed.sort((a, b) => Date.parse(a) - Date.parse(b))[0] : null;
   }
 
   function quotaRoots(user) {
@@ -196,7 +215,7 @@
   }
 
   function largestDirectory(user) {
-    const entries = roots(user).filter((root) => rootMeasurement(root, "allocatedBytes") !== null)
+    const entries = roots(user).filter((root) => root.state === "ok" && root.complete === true && rootMeasurement(root, "allocatedBytes") !== null)
       .flatMap((root) => directories(root).map((entry) => ({ root, entry })));
     entries.sort((a, b) => largestCompare(a.entry, b.entry, (entry) => bytes(entry.allocatedBytes)) ||
       naturalCompare(a.entry.path, b.entry.path));
@@ -218,14 +237,22 @@
     return hash === "#storage" ? "storage" : "capacity";
   }
 
-  function isStale(user, nowMs = Date.now(), maxAgeMs = 35 * 60 * 1000) {
-    if (!user || user.stale === true || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return true;
+  function isStale(user, nowMs = Date.now(), maxAgeMs = null) {
+    const maxAge = maxAgeMs === null ? scanMaxAge(user) : maxAgeMs;
+    if (!user || user.stale === true || !Number.isFinite(nowMs) || !Number.isFinite(maxAge) || maxAge <= 0) return true;
+    if (hasDucIndex(user)) {
+      return user.storage.roots.some((root) => {
+        if (!root || root.scanner !== "duc" || !["ok", "partial"].includes(root.state) || root.scanLimit) return true;
+        const timestamp = typeof root.indexedAt === "string" && root.indexedAt.trim() ? Date.parse(root.indexedAt) : NaN;
+        return !Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > maxAge;
+      });
+    }
     const values = [user.storage && user.storage.observedAt, user.lastSeenAt];
     let known = false;
     for (const value of values) {
       if (value === null || value === undefined) continue;
       const timestamp = typeof value === "string" && value.trim() ? Date.parse(value) : NaN;
-      if (!Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > maxAgeMs) return true;
+      if (!Number.isFinite(timestamp) || timestamp > nowMs || nowMs - timestamp > maxAge) return true;
       known = true;
     }
     return !known;
@@ -233,6 +260,6 @@
 
   return { bytes, formatBytes, roots, rootMeasurement, userTotals, quotaRoots, quotaRoot, quotaMeasurement,
     quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
-    barPercent, validSnapshot, tabFromHash, isStale, commonRoot, commonQuotaRoot, cleanupUsername,
+    barPercent, validSnapshot, tabFromHash, isStale, hasDucIndex, scanMaxAge, indexObservedAt, commonRoot, commonQuotaRoot, cleanupUsername,
     validCleanupAction, validCleanupSnapshot, cleanupAction, cleanupCooldown, cleanupAvailable, cleanupRequest, cleanupStateText };
 });

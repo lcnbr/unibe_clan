@@ -475,13 +475,23 @@ func runCommonStorageCollector(ctx context.Context, args []string, stderr io.Wri
 	socket := flags.String("socket", "/run/codex-usage-dashboard/storage.sock", "fixed storage ingest Unix socket")
 	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "common metadata scan deadline")
 	maxEntries := flags.Int("max-entries", 250000, "maximum inspected common metadata entries")
+	ducBin := flags.String("duc-bin", "", "administrator-pinned Duc executable; enables complete cached indexing")
+	databaseDir := flags.String("database-dir", "", "private service-owned Duc state directory")
+	indexLock := flags.String("index-lock", "", "fixed read-only global indexing lock")
+	indexMaxAge := flags.Duration("index-max-age", 6*time.Hour, "minimum interval between complete Duc indexes")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || !filepath.IsAbs(*socket) || filepath.Clean(*socket) != *socket || *scanTimeout <= 0 || *scanTimeout > 20*time.Second || *maxEntries < 1 || *maxEntries > 250000 {
+	if flags.NArg() != 0 || !filepath.IsAbs(*socket) || filepath.Clean(*socket) != *socket || *scanTimeout <= 0 || *maxEntries < 1 || *maxEntries > 250000 {
 		return errors.New("invalid common storage collector arguments")
 	}
-	return storage.RunCommon(ctx, storage.Config{SocketPath: *socket, ScanTimeout: *scanTimeout, MaxEntries: *maxEntries})
+	if err := validateDucArguments(*ducBin, *databaseDir, *indexLock, "/var/lib/codex-common-storage", *scanTimeout, *indexMaxAge); err != nil {
+		return err
+	}
+	return storage.RunCommon(ctx, storage.Config{
+		SocketPath: *socket, ScanTimeout: *scanTimeout, MaxEntries: *maxEntries,
+		DucBin: *ducBin, DatabaseDir: *databaseDir, IndexLock: *indexLock, IndexMaxAge: *indexMaxAge,
+	})
 }
 
 func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) error {
@@ -493,6 +503,10 @@ func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) e
 	sharedPath := flags.String("shared-path", "", "account shared directory")
 	scanTimeout := flags.Duration("scan-timeout", 20*time.Second, "total metadata walk time, divided equally between roots")
 	maxEntries := flags.Int("max-entries", 250000, "maximum metadata entries inspected per root")
+	ducBin := flags.String("duc-bin", "", "administrator-pinned Duc executable; enables complete cached indexing")
+	databaseDir := flags.String("database-dir", "", "private service-owned Duc state directory")
+	indexLock := flags.String("index-lock", "", "fixed read-only global indexing lock")
+	indexMaxAge := flags.Duration("index-max-age", 6*time.Hour, "minimum interval between complete Duc indexes")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -514,8 +528,8 @@ func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) e
 	if *homePath != filepath.Join("/home", *username) || *sharedPath != filepath.Join("/shared", *username) {
 		return errors.New("storage roots must be the account's /home/USERNAME and /shared/USERNAME directories")
 	}
-	if *scanTimeout <= 0 || *scanTimeout > 20*time.Second {
-		return errors.New("scan-timeout must be greater than zero and no more than 20 seconds")
+	if err := validateDucArguments(*ducBin, *databaseDir, *indexLock, "/var/lib/codex-storage-"+*username, *scanTimeout, *indexMaxAge); err != nil {
+		return err
 	}
 	if *maxEntries <= 0 || *maxEntries > 250000 {
 		return errors.New("max-entries must be between 1 and 250000")
@@ -526,7 +540,38 @@ func runStorageCollector(ctx context.Context, args []string, stderr io.Writer) e
 		Roots:       []storage.RootConfig{{Label: "home", Path: *homePath}, {Label: "shared", Path: *sharedPath}},
 		ScanTimeout: *scanTimeout,
 		MaxEntries:  *maxEntries,
+		DucBin:      *ducBin,
+		DatabaseDir: *databaseDir,
+		IndexLock:   *indexLock,
+		IndexMaxAge: *indexMaxAge,
 	})
+}
+
+// Only administrator-configured commands can choose the executable. State and
+// lock paths are fixed independently of the inventory account's home contents.
+func validateDucArguments(binary, database, lock, expectedDatabase string, timeout, maxAge time.Duration) error {
+	if binary == "" {
+		if database != "" || lock != "" {
+			return errors.New("Duc database and lock require --duc-bin")
+		}
+		if timeout <= 0 || timeout > 20*time.Second {
+			return errors.New("scan-timeout must be greater than zero and no more than 20 seconds for the legacy scanner")
+		}
+		return nil
+	}
+	if !filepath.IsAbs(binary) || filepath.Clean(binary) != binary || binary == "/" {
+		return errors.New("duc-bin must be a clean absolute executable path")
+	}
+	if database != expectedDatabase || lock != "/run/codex-storage-index.lock" {
+		return errors.New("Duc database-dir and index-lock must use fixed service state paths")
+	}
+	if timeout <= 0 || timeout > 2*time.Hour {
+		return errors.New("scan-timeout must be greater than zero and no more than 2 hours for Duc")
+	}
+	if maxAge < time.Hour || maxAge > 24*time.Hour {
+		return errors.New("index-max-age must be between 1 and 24 hours")
+	}
+	return nil
 }
 
 type filesystemQuotaUserList []quota.User

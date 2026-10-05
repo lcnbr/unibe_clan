@@ -51,27 +51,38 @@ visited contents, even when smaller directory names are omitted. Files directly
 inside a directory contribute to its total but are not individually disclosed.
 
 Dedicated, unprivileged `codex-storage-collector-<user>` oneshots run independently
-of quota/authentication collection. Their timers refresh about every 15 minutes
-with staggered startup and random jitter. Each account has a 20-second total
-scan deadline, split equally between its roots; each root has an independent
-250,000-entry cap so home cannot exhaust shared's entry budget. Scans run at low
-CPU/I/O priority and read only inode metadata. They
-do not open file contents, follow symbolic links, traverse nested mounts (including bind mounts),
-or inspect `/common` or `/nix/store`. Inaccessible, changing, cross-device or
-limit-truncated trees are explicitly partial lower bounds; an unavailable root
-or a collector that has not reported is not treated as an empty directory.
-Entry/time limits are labelled explicitly; unvisited roots are Unknown. On
-partial scans, the largest directory means the largest measured directory,
-not proof that an unvisited directory is smaller.
-Snapshots older than 35 minutes are marked stale.
+of quota/authentication collection. They use the flake-pinned [Duc](https://duc.zevv.nl/)
+to index directory metadata into mode-0700 per-account state under
+`/var/lib/codex-storage-<user>`, with separate databases for home and shared roots.
+The default package carries a small pinned-source patch: recursive directory
+opens use fail-closed `openat2` and pinned descriptors, and directory-only JSON
+exports correctly escape unusual names and omit file-related commas.
+Successful indexes are reused for six hours; timers retry/report every 15 minutes
+with staggered startup and random jitter. A single nonblocking, root-owned global
+lock permits only one index update at a time across the fleet and `/common`.
+When another indexer is busy, reporting reuses the last successful index rather
+than starting another filesystem walk or waiting with an unbounded queue.
+Failed or interrupted commands do not replace the last successful database.
+An index that finishes with metadata-access warnings is explicitly partial;
+inaccessible or changing contents are not silently presented as fully indexed.
+
+There is no file-count cap. Each account root has a one-hour indexing deadline;
+workers have idle I/O priority, 20% CPU and 512 MiB memory limits, with a collective
+50% CPU slice. Source trees remain read-only and database updates are confined to
+the worker's private state directory. Indexing reads inode metadata, not file
+contents; symbolic links and nested mounts are not traversed. Account workers do
+not index `/common` or `/nix/store`. Unavailable roots and roots without a completed
+index are Unknown, not empty. Inaccessible or excluded contents remain explicitly
+partial; a displayed directory is not proof that an unvisited directory is smaller.
+Directory reports older than 14 hours are marked stale independently of quotas.
 The metadata scanners explicitly disable `RestrictSUIDSGID`, because systemd
 otherwise blocks even read-only `openat2` calls. Strict read-only mounts, empty
 capabilities and `NoNewPrivileges` remain enabled; cleanup workers retain the
 SUID restriction. The scan's mount-boundary protection must not silently fall
 back to ordinary directory opens.
 
-Allocated bytes are the sum of inode `st_blocks * 512`, with hard links counted
-once within each scanned root. Apparent bytes are logical lengths; sparse files
+Allocated bytes come from Duc's inode-block accounting; apparent bytes are
+logical lengths, and Duc excludes repeated hard links. Sparse files
 can therefore look much larger. These values are filesystem estimates, not ZFS
 pool usage, dataset quotas, snapshot space or unique compressed physical bytes;
 do not sum them to estimate remaining pool capacity.
@@ -120,19 +131,18 @@ Storage counters refresh on their normal schedule; no automatic cleanup runs.
 `storage.common.enable` adds a separate read-only `/common` section. Its fixed
 dataset (default `zroot/local/common`) provides cheap authoritative used/free/quota
 counters every minute; used space includes snapshots and child datasets, unlike
-the live-file directory estimate. An unprivileged, metadata-only scanner runs
-hourly (stale after two hours) with a 20-second/250,000-entry bound and the same no-symlink/no-mount-crossing
-rules. It never receives a cleanup button and cannot alter `/common`.
+the live-file directory estimate. Its unprivileged Duc index lives separately in
+mode-0700 `/var/lib/codex-common-storage`. The timer retries/reports every 30 minutes,
+reuses successful indexes for six hours and shares the fleet's nonblocking lock.
+An index update has a two-hour deadline, no entry cap and the same metadata-only,
+read-only, low-priority/resource-limited policy. Directory reports are stale after
+14 hours. This section never receives a cleanup button and cannot alter `/common`.
 
-Removing the entry cap alone does not remove the time or memory limits. In the
-October 2026 host sample, every incomplete account scan reached its ten-second
-root deadline, none its entry cap. The secure walker inspected roughly 8–20k
-entries/second at the 20% CPU limit: extrapolated one-million-entry scans take
-50–125 seconds, while ten million could take 8–21 minutes. The inode deduplication
-map alone can require about 28–55 MiB per million entries, before directory and
-GC overhead. Keep recurring scans bounded; fuller coverage should use a separately
-requested low-priority deep scan rather than unbounded walks. ZFS quota totals
-are exact independently of directory-scan limits.
+Duc still enumerates filesystem metadata during indexing; database queries make
+subsequent dashboard reads inexpensive, not initial indexing free. The old custom
+scanner's throttled time/RAM estimates are not a limit of Duc. Exact ZFS accounting
+continues refreshing every minute independently of indexing and remains available
+while a new complete directory breakdown is being prepared.
 
 ### Capacity
 

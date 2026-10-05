@@ -322,6 +322,9 @@ let
   uvPackagePath = builtins.unsafeDiscardStringContext (
     toString cfg.services.codexUsageDashboard.cleanup.uvPackage
   );
+  ducPackagePath = builtins.unsafeDiscardStringContext (
+    toString cfg.services.codexUsageDashboard.storage.ducPackage
+  );
   expectedCodexVersionTargets = extraCodexVersionTargets // {
     "${codexPackagePath}/bin/.codex-wrapped" = "0.149.0";
     "${codexPackagePath}/bin/codex" = "0.149.0";
@@ -353,6 +356,7 @@ let
       enable ? true,
       socket ? "/run/codex-usage-dashboard/storage.sock",
       interval ? "15min",
+      indexMaxAge ? "6h",
       home ? "/home/validation-user",
       normal ? true,
       uid ? null,
@@ -363,7 +367,7 @@ let
       sharedDataset ? "zroot/local/shared",
       commonEnable ? false,
       commonDataset ? "zroot/local/common",
-      commonInterval ? "1h",
+      commonInterval ? "30min",
       cleanupEnable ? false,
     }:
     lib.nixosSystem {
@@ -380,7 +384,12 @@ let
               users = [ "validation-user" ];
               tailscale.enable = false;
               storage = {
-                inherit enable socket interval;
+                inherit
+                  enable
+                  socket
+                  interval
+                  indexMaxAge
+                  ;
                 common = {
                   enable = commonEnable;
                   dataset = commonDataset;
@@ -580,26 +589,32 @@ let
         && commonStorageCollector.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
         && commonStorageCollector.serviceConfig.IPAddressDeny == "any"
         && commonStorageCollector.serviceConfig.UMask == "0077"
+        && commonStorageCollector.serviceConfig.StateDirectory == "codex-common-storage"
+        && commonStorageCollector.serviceConfig.StateDirectoryMode == "0700"
         && commonStorageCollector.serviceConfig.Nice == 19
         && commonStorageCollector.serviceConfig.IOSchedulingClass == "idle"
+        && commonStorageCollector.serviceConfig.Slice == "codex-storage-index.slice"
         && commonStorageCollector.serviceConfig.CPUQuota == "20%"
-        && commonStorageCollector.serviceConfig.MemoryMax == "256M"
-        && commonStorageCollector.serviceConfig.TimeoutStartSec == "45s"
+        && commonStorageCollector.serviceConfig.MemoryMax == "512M"
+        && commonStorageCollector.serviceConfig.TimeoutStartSec == "125min"
+        && commonStorageCollector.serviceConfig.TimeoutStopSec == "5s"
+        && commonStorageCollector.serviceConfig.KillMode == "control-group"
         && commonStorageCollector.wantedBy == [ ]
         && builtins.elem "codex-usage-dashboard.service" commonStorageCollector.requires
-        && lib.hasInfix "common-storage-collector --socket /run/codex-usage-dashboard/storage.sock --scan-timeout 20s --max-entries 250000" commonStorageCollector.serviceConfig.ExecStart
+        && lib.hasInfix "common-storage-collector --socket /run/codex-usage-dashboard/storage.sock --duc-bin ${ducPackagePath}/bin/duc --database-dir /var/lib/codex-common-storage --index-lock /run/codex-storage-index.lock --index-max-age 6h --scan-timeout 2h" commonStorageCollector.serviceConfig.ExecStart
+        && !(lib.hasInfix "--max-entries" commonStorageCollector.serviceConfig.ExecStart)
         && !(lib.hasInfix "--auth-file" commonStorageCollector.serviceConfig.ExecStart)
         && !(lib.hasInfix "--codex-bin" commonStorageCollector.serviceConfig.ExecStart)
         && !(lib.hasInfix "--uv-bin" commonStorageCollector.serviceConfig.ExecStart)
         && !(lib.hasInfix "--zfs-bin" commonStorageCollector.serviceConfig.ExecStart)
         && commonStorageTimer.wantedBy == [ "timers.target" ]
         && commonStorageTimer.timerConfig.OnActiveSec == "5min"
-        && commonStorageTimer.timerConfig.OnUnitInactiveSec == "1h"
+        && commonStorageTimer.timerConfig.OnUnitInactiveSec == "30min"
         && commonStorageTimer.timerConfig.RandomizedDelaySec == "5min"
         && commonStorageTimer.timerConfig.AccuracySec == "1min"
         && commonStorageTimer.timerConfig.Unit == "codex-common-storage-collector.service"
         && lib.hasInfix "--common-dataset zroot/local/common" filesystemQuotaCollector.serviceConfig.ExecStart;
-      message = "common scans must remain bounded read-only metadata collection under the dashboard UID, with hourly scans and separately refreshed ZFS accounting";
+      message = "common indexing must remain read-only under the dashboard UID, with a private Duc database, retry timers, time/resource bounds and separately refreshed ZFS accounting";
     }
     {
       assertion =
@@ -720,9 +735,12 @@ let
         && unit.environment.HOME == "/home/${user}"
         && !(unit.environment ? CODEX_HOME)
         && unit.serviceConfig.UMask == "0077"
+        && unit.serviceConfig.StateDirectory == "codex-storage-${user}"
+        && unit.serviceConfig.StateDirectoryMode == "0700"
         && unit.serviceConfig.ProtectHome == "tmpfs"
         && unit.serviceConfig.ProtectSystem == "strict"
         && !(unit.serviceConfig ? BindPaths)
+        && !(unit.serviceConfig ? ReadWritePaths)
         &&
           unit.serviceConfig.BindReadOnlyPaths == [
             "/home/${user}"
@@ -732,14 +750,21 @@ let
         && unit.serviceConfig.IPAddressDeny == "any"
         && unit.serviceConfig.RemoveIPC == false
         && unit.serviceConfig.RestrictSUIDSGID == false
+        && unit.serviceConfig.CapabilityBoundingSet == ""
+        && !(unit.serviceConfig ? AmbientCapabilities)
+        && unit.serviceConfig.NoNewPrivileges == true
         && unit.serviceConfig.Nice == 19
         && unit.serviceConfig.IOSchedulingClass == "idle"
+        && unit.serviceConfig.Slice == "codex-storage-index.slice"
         && unit.serviceConfig.CPUQuota == "20%"
-        && unit.serviceConfig.MemoryMax == "256M"
-        && unit.serviceConfig.TimeoutStartSec == "45s"
+        && unit.serviceConfig.MemoryMax == "512M"
+        && unit.serviceConfig.TimeoutStartSec == "125min"
+        && unit.serviceConfig.TimeoutStopSec == "5s"
+        && unit.serviceConfig.KillMode == "control-group"
         && unit.wantedBy == [ ]
         && builtins.elem "codex-usage-dashboard.service" unit.requires
-        && lib.hasInfix "storage-collector --username ${user} --socket /run/codex-usage-dashboard/storage.sock --home-path /home/${user} --shared-path /shared/${user} --scan-timeout 20s --max-entries 250000" unit.serviceConfig.ExecStart
+        && lib.hasInfix "storage-collector --username ${user} --socket /run/codex-usage-dashboard/storage.sock --home-path /home/${user} --shared-path /shared/${user} --duc-bin ${ducPackagePath}/bin/duc --database-dir /var/lib/codex-storage-${user} --index-lock /run/codex-storage-index.lock --index-max-age 6h --scan-timeout 1h" unit.serviceConfig.ExecStart
+        && !(lib.hasInfix "--max-entries" unit.serviceConfig.ExecStart)
         && !(lib.hasInfix "--auth-file" unit.serviceConfig.ExecStart)
         && !(lib.hasInfix "--codex-bin" unit.serviceConfig.ExecStart)
         && timer.wantedBy == [ "timers.target" ]
@@ -747,7 +772,16 @@ let
         && timer.timerConfig.RandomizedDelaySec == "2min"
         && timer.timerConfig.Unit == "codex-storage-collector-${user}.service"
       ) usernames;
-      message = "storage scans must remain owner-UID, read-only, networkless, low-priority bounded services";
+      message = "Duc storage indexing must remain owner-UID, read-only outside its private state directory, networkless, low-priority and time/resource bounded";
+    }
+    {
+      assertion =
+        cfg.services.codexUsageDashboard.storage.ducPackage.version == pkgs.duc.version
+        && builtins.elem ./duc-no-follow.patch cfg.services.codexUsageDashboard.storage.ducPackage.patches
+        && cfg.services.codexUsageDashboard.storage.indexMaxAge == "6h"
+        && cfg.systemd.slices.codex-storage-index.sliceConfig.CPUQuota == "50%"
+        && builtins.elem "f /run/codex-storage-index.lock 0644 root root -" cfg.systemd.tmpfiles.rules;
+      message = "Duc workers must use the pinned package, six-hour index reuse, a collective CPU slice and the shared root-owned read-only index lock";
     }
     {
       assertion =
@@ -781,9 +815,17 @@ let
         { socket = "/run/codex-usage-dashboard/ingest.sock"; }
         { socket = "/run/codex-usage-dashboard/activity.sock"; }
         { interval = ""; }
+        { indexMaxAge = ""; }
+        { indexMaxAge = "0h"; }
+        { indexMaxAge = "-1h"; }
+        { indexMaxAge = "6h\n"; }
+        { indexMaxAge = "59m"; }
+        { indexMaxAge = "86401s"; }
+        { indexMaxAge = "25h"; }
+        { indexMaxAge = "999999999999999999999h"; }
         { home = "/srv/validation-user"; }
       ];
-      message = "unsafe storage sockets, empty schedules, and unsupported home roots must fail assertions";
+      message = "unsafe storage sockets, empty schedules, unsupported home roots and Duc cache ages outside CLI duration bounds must fail assertions";
     }
     {
       assertion =

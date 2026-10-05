@@ -78,6 +78,51 @@ test("legacy unscanned partial roots with zero entries are unknown, not zero", (
   assert.equal(logic.rootMeasurement(root("home", 0, { entries: 1 }), "allocatedBytes"), 0);
 });
 
+test("Duc exposes completed readable-tree indexes with omissions but never stopped prefixes or fake largest directories", () => {
+  const partial = root("home", 9999, { scanner: "duc", state: "partial", complete: false, entries: 100,
+    directories: [{ name: "prefix", path: "prefix", allocatedBytes: 9999 }] });
+  assert.equal(logic.rootMeasurement(partial, "allocatedBytes"), null);
+  assert.equal(logic.largestDirectory(user("u", [partial])), null);
+  const legacyPartial = { ...partial, scanner: undefined };
+  assert.equal(logic.rootMeasurement(legacyPartial, "allocatedBytes"), 9999);
+  assert.equal(logic.largestDirectory(user("u", [legacyPartial])), null);
+  const complete = root("shared", 20, { scanner: "duc", directories: [{ name: "complete", path: "complete", allocatedBytes: 10 }] });
+  assert.equal(logic.largestDirectory(user("u", [partial, complete])).entry.name, "complete");
+  const completedWithOmissions = { ...partial, indexedAt: "2026-10-05T08:00:00Z", scanLimit: "", skippedEntries: 1 };
+  assert.equal(logic.rootMeasurement(completedWithOmissions, "allocatedBytes"), 9999);
+  assert.equal(logic.largestDirectory(user("u", [completedWithOmissions])), null);
+  assert.equal(logic.rootMeasurement({ ...completedWithOmissions, scanLimit: "time_limit" }, "allocatedBytes"), null);
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  assert.match(app, /children\.length && \(!partial \|\| root\.scanner === "duc"\)/);
+  assert.match(app, /Completed index · skipped entries/);
+});
+
+test("Duc cached freshness uses each completed index timestamp and fourteen hours, never fresh publication time", () => {
+  const now = Date.parse("2026-10-05T12:00:00Z");
+  const indexed = (label, indexedAt) => root(label, 10, { scanner: "duc", indexedAt });
+  const fixture = user("u", [indexed("home", "2026-10-05T01:00:00Z"), indexed("shared", "2026-10-05T08:00:00Z")],
+    { stale: false, lastSeenAt: "2026-10-05T12:00:00Z" });
+  fixture.storage.observedAt = "2026-10-05T12:00:00Z";
+  assert.equal(logic.hasDucIndex(fixture), true);
+  assert.equal(logic.scanMaxAge(fixture), 14 * 60 * 60 * 1000);
+  assert.equal(logic.scanMaxAge(fixture, true), 14 * 60 * 60 * 1000);
+  assert.equal(logic.isStale(fixture, now), false);
+  assert.equal(logic.isStale(fixture, now + 3 * 60 * 60 * 1000), false);
+  assert.equal(logic.isStale(fixture, now + 3 * 60 * 60 * 1000 + 1), true);
+  assert.equal(logic.indexObservedAt(fixture), "2026-10-05T01:00:00Z");
+  for (const indexedAt of [undefined, "invalid", "2026-10-05T12:00:01Z", "2026-10-04T21:00:00Z"]) {
+    assert.equal(logic.isStale(user("u", [indexed("home", indexedAt)]), now), true);
+  }
+  assert.equal(logic.isStale(user("u", [indexed("home", "2026-10-05T08:00:00Z"),
+    root("shared", 0, { scanner: "duc", state: "unavailable", complete: false })]), now), true);
+  assert.equal(logic.isStale(user("u", [root("home", 10, { scanner: "duc", state: "partial", complete: false,
+    indexedAt: "2026-10-05T08:00:00Z", scanLimit: "", skippedEntries: 1 })]), now), false);
+  assert.equal(logic.indexObservedAt({}), null);
+  assert.equal(logic.hasDucIndex({}), false);
+  assert.equal(logic.scanMaxAge({}), 35 * 60 * 1000);
+  assert.equal(logic.scanMaxAge({}, true), 120 * 60 * 1000);
+});
+
 test("unsupported root labels and report schemas never enter totals", () => {
   assert.equal(logic.userTotals(user("u", [root("nix", 9999)])).allocatedBytes, null);
   assert.equal(logic.userTotals({ storage: { schemaVersion: 2, roots: [root("home", 100)] } }).allocatedBytes, null);
@@ -227,13 +272,16 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(app, /fetch\("\/api\/v1\/storage"/);
   assert.match(app, /activeDashboardTab !== "storage" \|\| document\.hidden/);
   assert.match(app, /window\.setInterval\(fetchStorage, 60000\)/);
-  assert.match(app, /!user\.storage \? "Awaiting scan" : totals\.knownRoots === 0 \? "Scan unavailable"/);
+  assert.match(app, /!user\.storage \? "Awaiting index" : totals\.knownRoots === 0 \? "Index unavailable"/);
   assert.match(app, /storageMetric\("Home ZFS used", storageLogic\.quotaMeasurement\(homeQuota, "usedBytes"\)\)/);
   assert.match(app, /storageLogic\.quotaUnlimited\(homeQuota\) \? "Filesystem free" : "Home free"/);
-  assert.match(app, /Largest measured directory/);
+  assert.match(app, /Largest indexed directory/);
+  assert.match(app, /Complete cached index/);
+  assert.doesNotMatch(app, /Largest measured directory/);
   assert.match(app, /storageLogic\.scanLimitText\(root\)/);
   assert.doesNotMatch(app, /storageMetric\("(?:Allocated total|Apparent total)"/);
-  assert.match(html, /Partial scans are lower bounds, not quota totals/);
+  assert.match(html, /Completed indexes with skipped entries are lower bounds, not quota totals/);
+  assert.match(html, /Interrupted scans keep the previous index/);
   assert.match(html, /Filesystem free is shared capacity, never added across accounts/);
   assert.match(app, /if \(storageStatus\) renderStorage\(\);\s+storageRequestPending = true/);
   assert.doesNotMatch(app, /innerHTML|\/api\/v1\/storage\/(?:scan|delete|browse)/);
@@ -251,6 +299,23 @@ test("common accounting and directory reports require host scope, exact path and
   assert.equal(logic.commonRoot(null), null);
   assert.equal(logic.commonQuotaRoot({}), null);
   assert.equal(logic.userTotals({ storage: common.storage }).allocatedBytes, null);
+});
+
+test("common ZFS live and snapshot components preserve observed zero and never substitute directory totals", () => {
+  const total = quota("common", 100, { path: "/common", scope: "dataset", datasetBytes: 60, snapshotBytes: 0,
+    childDatasetBytes: 30, reservationBytes: 10 });
+  assert.equal(logic.quotaMeasurement(total, "usedBytes"), 100);
+  assert.equal(logic.quotaMeasurement(total, "datasetBytes"), 60);
+  assert.equal(logic.quotaMeasurement(total, "snapshotBytes"), 0);
+  assert.equal(logic.quotaMeasurement({ ...total, state: "unavailable" }, "datasetBytes"), null);
+  assert.equal(logic.quotaMeasurement({ ...total, snapshotBytes: undefined }, "snapshotBytes"), null);
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const common = app.slice(app.indexOf("function renderStorageCommon()"), app.indexOf("function renderUserCleanup(user)"));
+  assert.match(common, /storageMetric\("Total used", storageLogic\.quotaMeasurement\(quota, "usedBytes"\)\)/);
+  assert.match(common, /storageMetric\("Live dataset", storageLogic\.quotaMeasurement\(quota, "datasetBytes"\)\)/);
+  assert.match(common, /storageMetric\("Snapshots", storageLogic\.quotaMeasurement\(quota, "snapshotBytes"\)\)/);
+  assert.match(common, /value !== null && value > 0/);
+  assert.doesNotMatch(common, /root\.allocatedBytes.*usedBytes|renderUserCleanup|startUserCleanup/);
 });
 
 test("cleanup snapshots reject unrecognized states, duplicate accounts and path-like usernames", () => {

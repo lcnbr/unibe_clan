@@ -29,6 +29,12 @@ type FilesystemQuotaRoot struct {
 	AvailableBytes           *int64 `json:"availableBytes"`
 	FilesystemAvailableBytes *int64 `json:"filesystemAvailableBytes"`
 	QuotaKind                string `json:"quotaKind"`
+	// Common-only ZFS usage components. Absent on account quota reports and
+	// older common observations; nil means unknown, while zero is observed.
+	DatasetBytes      *int64 `json:"datasetBytes,omitempty"`
+	SnapshotBytes     *int64 `json:"snapshotBytes,omitempty"`
+	ChildDatasetBytes *int64 `json:"childDatasetBytes,omitempty"`
+	ReservationBytes  *int64 `json:"reservationBytes,omitempty"`
 }
 
 var zfsDatasetPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.:-]*(/[A-Za-z0-9_][A-Za-z0-9_.:-]*)*$`)
@@ -74,9 +80,15 @@ func (s FilesystemQuotaSnapshot) Validate() error {
 }
 
 func validateFilesystemQuotaRoot(root FilesystemQuotaRoot) error {
-	for _, number := range []*int64{root.UsedBytes, root.QuotaBytes, root.AvailableBytes, root.FilesystemAvailableBytes} {
+	components := []*int64{root.DatasetBytes, root.SnapshotBytes, root.ChildDatasetBytes, root.ReservationBytes}
+	for _, number := range append([]*int64{root.UsedBytes, root.QuotaBytes, root.AvailableBytes, root.FilesystemAvailableBytes}, components...) {
 		if number != nil && !storageNumbersValid(*number) {
 			return errors.New("invalid filesystem quota number")
+		}
+	}
+	for _, number := range components {
+		if number != nil && (root.Label != "common" || root.Scope != "dataset" || root.State == "unavailable") {
+			return errors.New("filesystem usage components require available common dataset accounting")
 		}
 	}
 	if root.State == "unavailable" {

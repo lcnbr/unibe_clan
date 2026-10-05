@@ -115,8 +115,8 @@ in {
     "L /usr/bin/uname - - - - /run/current-system/sw/bin/uname"
   ];
 
-  # Directory estimates are bounded; ZFS metadata provides the authoritative
-  # home refquota and shared per-UID usage without scanning user files.
+  # Duc indexes the full accessible directory trees in the background; only
+  # the published directory view is bounded. ZFS supplies exact quota totals.
   services.codexUsageDashboard.storage.zfs.enable = true;
   services.codexUsageDashboard.storage.common.enable = true;
   services.codexUsageDashboard.cleanup.enable = true;

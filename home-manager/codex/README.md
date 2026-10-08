@@ -70,3 +70,40 @@ nix build path:./home-manager/codex#homeConfigurations.codex.activationPackage
 
 A Clan deployment activates the same module for all ten accounts; no restart
 of existing Codex sessions is necessary.
+
+### Persistent server for codex
+
+Only `codex` also runs the `claude-remote-control.service` user service, from
+the private, codex-owned `/common/claude` directory. It advertises the name
+`itphlies-codex`, permits one concurrent session, and uses normal permission
+prompts (`--permission-mode default`). No permission-bypass flags are used.
+
+The user manager lingers, so the service starts on boot and survives SSH
+logout. Initial user-manager startup waits for the ZFS home preparation;
+the launcher also refuses an unmounted home or a symlinked/foreign-owned
+workspace. Other existing Claude and Codex processes are not managed by this
+service. Because `/common` is shared and group-writable, these checks are not
+a strong isolation boundary against malicious co-users.
+
+Before its first start, sign in as `codex` and explicitly trust the directory:
+
+```console
+cd /common/claude
+claude
+```
+
+Accept the workspace-trust and Remote Control confirmation if shown, then
+exit that setup session. The service never writes consent or trust flags on
+your behalf. Manage it as `codex` with:
+
+```console
+systemctl --user restart claude-remote-control.service
+systemctl --user status claude-remote-control.service
+journalctl --user -u claude-remote-control.service -n 20 --no-pager
+```
+
+It retries failures after 30 seconds, with a bounded retry rate. If login
+expires or the retry limit is reached, refresh the Claude login, run
+`systemctl --user reset-failed claude-remote-control.service`, and restart it.
+Long interruptions can create a new remote session; do not assume reboot
+persistence guarantees restoration of the same conversation indefinitely.

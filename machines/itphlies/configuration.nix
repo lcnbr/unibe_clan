@@ -38,6 +38,8 @@ in {
       extraGroups = (userSpec.extraGroups or []) ++ ["users"];
       home = "/home/${userName}";
       description = userSpec.description or "";
+      # Only codex opted into a Remote Control service that survives logout.
+      linger = lib.mkIf (userName == "codex") true;
       openssh.authorizedKeys.keys = userSpec.sshKeys or [];
       # Anchor accounts are reachable only through an administrator's
       # `sudo -iu`; they have neither a usable password nor SSH keys.
@@ -70,7 +72,19 @@ in {
     ) (_: {
       after = ["zfs-user-datasets.service"];
       requires = ["zfs-user-datasets.service"];
-    });
+    })
+    // {
+      # A lingering user manager may start before the imperative home mounts.
+      # Order its initial boot after preparation without propagating a later
+      # ZFS-helper restart to all of codex's long-running user processes.
+      "user@${toString config.users.users.codex.uid}" = {
+        overrideStrategy = "asDropin";
+        wants = ["zfs-user-datasets.service" "systemd-tmpfiles-setup.service"];
+        after = ["zfs-user-datasets.service" "systemd-tmpfiles-setup.service"];
+        restartIfChanged = false;
+        stopIfChanged = false;
+      };
+    };
 
   services.openssh.enable = true;
   services.openssh.settings.PasswordAuthentication = false;
@@ -112,6 +126,7 @@ in {
   # The Codex phone app probes SSH hosts with PATH=/usr/bin:/bin. Keep uname
   # reachable there so its OS detection works with NixOS's executable layout.
   systemd.tmpfiles.rules = [
+    "d /common/claude 0700 codex users -"
     "L /usr/bin/uname - - - - /run/current-system/sw/bin/uname"
   ];
 

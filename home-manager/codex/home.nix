@@ -14,6 +14,37 @@
     runtimeInputs = [pkgs.coreutils pkgs.jq];
     text = builtins.readFile ./configure-claude-remote-control.sh;
   };
+  claudeRemoteControlLauncher = pkgs.writeShellApplication {
+    name = "claude-remote-control-launcher";
+    runtimeInputs = [pkgs.util-linux pkgs.coreutils];
+    text = ''
+      # Check the actual inherited cwd as well as the public pathname. /common
+      # is shared; never start in a symlink or another account's replacement.
+      if [[ -L /common/claude || ! -d /common/claude || ! -O /common/claude \
+        || ! -O . || "$(pwd -P)" != /common/claude ]]; then
+        echo "Claude workspace must be a real directory owned by this account" >&2
+        exit 1
+      fi
+      claude_workspace_mode=$(stat --format '%a' .)
+      if (( (8#$claude_workspace_mode & 077) != 0 )); then
+        echo "Claude workspace must not be accessible to other accounts" >&2
+        exit 1
+      fi
+      # The home is mounted by an imperative ZFS helper. Do not create auth or
+      # session files in the parent filesystem if that mount is unavailable.
+      if [[ "$(findmnt --noheadings --output SOURCE --mountpoint ${lib.escapeShellArg config.home.homeDirectory})" \
+        != ${lib.escapeShellArg "zroot/local/home/${codexUsername}"} ]]; then
+        echo "Claude requires the account's ZFS home to be mounted" >&2
+        exit 1
+      fi
+      if [[ "$(findmnt --noheadings --output SOURCE --mountpoint /common)" != zroot/local/common ]]; then
+        echo "Claude requires the ZFS common workspace volume to be mounted" >&2
+        exit 1
+      fi
+      exec ${lib.getExe config.programs.claude-code.package} remote-control \
+        --name itphlies-codex --spawn same-dir --capacity 1 --permission-mode default
+    '';
+  };
   standaloneFlakeSource = pkgs.writeText "codex-flake-${codexUsername}.nix" ''
     {
       description = "Unified Codex Home Manager configuration";
@@ -149,6 +180,33 @@ in {
       ${lib.getExe configureClaudeRemoteControl} ${lib.escapeShellArg "${config.home.homeDirectory}/.claude"}
     fi
   '';
+
+  # Only codex has opted into a boot-persistent server and chosen a workspace.
+  # Other accounts retain the interactive auto-connect preference only.
+  systemd.user.services.claude-remote-control = lib.mkIf (codexUsername == "codex") {
+    Unit = {
+      Description = "Claude Remote Control for codex in /common/claude";
+      ConditionPathIsDirectory = "/common/claude";
+      ConditionPathIsMountPoint = [config.home.homeDirectory "/common"];
+      StartLimitIntervalSec = 300;
+      StartLimitBurst = 3;
+    };
+    Service = {
+      Type = "simple";
+      WorkingDirectory = "/common/claude";
+      ExecStart = lib.getExe claudeRemoteControlLauncher;
+      Environment = ["PATH=${config.home.profileDirectory}/bin:/run/wrappers/bin:/run/current-system/sw/bin"];
+      Restart = "on-failure";
+      RestartSec = 30;
+      TimeoutStopSec = 30;
+      KillMode = "control-group";
+      UMask = "0077";
+      StandardInput = "null";
+      StandardOutput = "journal";
+      StandardError = "journal";
+    };
+    Install.WantedBy = ["default.target"];
+  };
 
   programs = {
     claude-code.enable = true;

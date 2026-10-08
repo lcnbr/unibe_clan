@@ -18,7 +18,11 @@
     ...
   }: let
     codexUsernames = import ./users.nix;
-    pkgs = nixpkgs.legacyPackages.x86_64-linux;
+    pkgs = import nixpkgs {
+      system = "x86_64-linux";
+      config.allowUnfreePredicate = package:
+        builtins.elem (nixpkgs.lib.getName package) ["claude-code"];
+    };
     codexPackage = codex-nix.packages.x86_64-linux.default;
     mkHome = codexUsername: {
       name = codexUsername;
@@ -34,5 +38,6 @@
   in {
     homeConfigurations = builtins.listToAttrs (map mkHome codexUsernames);
     packages.x86_64-linux.codex-cli = codexPackage;
+    packages.x86_64-linux.claude-code = pkgs.claude-code;
   };
 }

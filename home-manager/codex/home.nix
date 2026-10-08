@@ -8,6 +8,12 @@
 }: let
   sharedHomeSource = pkgs.writeText "codex-home.nix" (builtins.readFile ./home.nix);
   sharedUsersSource = pkgs.writeText "codex-users.nix" (builtins.readFile ./users.nix);
+  configureClaudeRemoteControlSource = pkgs.writeText "configure-claude-remote-control.sh" (builtins.readFile ./configure-claude-remote-control.sh);
+  configureClaudeRemoteControl = pkgs.writeShellApplication {
+    name = "configure-claude-remote-control";
+    runtimeInputs = [pkgs.coreutils pkgs.jq];
+    text = builtins.readFile ./configure-claude-remote-control.sh;
+  };
   standaloneFlakeSource = pkgs.writeText "codex-flake-${codexUsername}.nix" ''
     {
       description = "Unified Codex Home Manager configuration";
@@ -24,7 +30,11 @@
 
       outputs = { nixpkgs, home-manager, codex-nix, ... }: {
         homeConfigurations."${codexUsername}" = home-manager.lib.homeManagerConfiguration {
-          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          pkgs = import nixpkgs {
+            system = "x86_64-linux";
+            config.allowUnfreePredicate = package:
+              builtins.elem (nixpkgs.lib.getName package) ["claude-code"];
+          };
           modules = [ ./home.nix ];
           extraSpecialArgs = {
             codexUsername = "${codexUsername}";
@@ -42,6 +52,10 @@
     {
       source = sharedUsersSource;
       target = "users.nix";
+    }
+    {
+      source = configureClaudeRemoteControlSource;
+      target = "configure-claude-remote-control.sh";
     }
     {
       source = standaloneFlakeSource;
@@ -126,7 +140,18 @@ in {
       managedHomeManagerFiles}
   '';
 
+  # Keep user settings writable and preserve unrelated preferences. Claude's
+  # credentials and workspace-trust/consent state are deliberately unmanaged.
+  home.activation.configureClaudeRemoteControl = lib.hm.dag.entryAfter ["linkGeneration"] ''
+    if [[ -v DRY_RUN ]]; then
+      echo "Would enable Claude Remote Control auto-connect for ${codexUsername}"
+    else
+      ${lib.getExe configureClaudeRemoteControl} ${lib.escapeShellArg "${config.home.homeDirectory}/.claude"}
+    fi
+  '';
+
   programs = {
+    claude-code.enable = true;
     git.enable = true;
     gh.enable = true;
 

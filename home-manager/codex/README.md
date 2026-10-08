@@ -35,6 +35,12 @@ All ten accounts also receive the pinned `claude-code` package. Its native
 binary and runtime dependencies live in the shared Nix store, not ten copies
 in the users' home quotas. Nix manages updates; Claude's self-updater is off.
 
+`claude-code.nix` overrides only the official release manifest in
+`claude-code-manifest.json`, keeping the existing nixpkgs wrapper and runtime
+dependencies. Update that manifest from Anthropic's versioned release endpoint
+to upgrade Claude without updating the rest of nixpkgs. The host deployment,
+standalone package export, and per-user recovery flakes use the same manifest.
+
 Activation merges `"remoteControlAtStartup": true` into each account's writable
 `~/.claude/settings.json`, preserving all other settings. An existing file is
 backed up once as `settings.json.before-claude-remote-control`. Malformed JSON,

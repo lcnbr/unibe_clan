@@ -8,6 +8,8 @@
 }: let
   sharedHomeSource = pkgs.writeText "codex-home.nix" (builtins.readFile ./home.nix);
   sharedUsersSource = pkgs.writeText "codex-users.nix" (builtins.readFile ./users.nix);
+  claudePackageSource = pkgs.writeText "claude-code.nix" (builtins.readFile ./claude-code.nix);
+  claudeManifestSource = pkgs.writeText "claude-code-manifest.json" (builtins.readFile ./claude-code-manifest.json);
   configureClaudeRemoteControlSource = pkgs.writeText "configure-claude-remote-control.sh" (builtins.readFile ./configure-claude-remote-control.sh);
   configureClaudeRemoteControl = pkgs.writeShellApplication {
     name = "configure-claude-remote-control";
@@ -83,6 +85,14 @@
     {
       source = sharedUsersSource;
       target = "users.nix";
+    }
+    {
+      source = claudePackageSource;
+      target = "claude-code.nix";
+    }
+    {
+      source = claudeManifestSource;
+      target = "claude-code-manifest.json";
     }
     {
       source = configureClaudeRemoteControlSource;
@@ -209,7 +219,10 @@ in {
   };
 
   programs = {
-    claude-code.enable = true;
+    claude-code = {
+      enable = true;
+      package = import ./claude-code.nix pkgs;
+    };
     git.enable = true;
     gh.enable = true;
 

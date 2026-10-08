@@ -38,6 +38,6 @@
   in {
     homeConfigurations = builtins.listToAttrs (map mkHome codexUsernames);
     packages.x86_64-linux.codex-cli = codexPackage;
-    packages.x86_64-linux.claude-code = pkgs.claude-code;
+    packages.x86_64-linux.claude-code = import ./claude-code.nix pkgs;
   };
 }

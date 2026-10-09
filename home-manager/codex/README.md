@@ -81,8 +81,9 @@ of existing Codex sessions is necessary.
 
 Only `codex` also runs the `claude-remote-control.service` user service, from
 the private, codex-owned `/common/claude` directory. It advertises the name
-`itphlies-codex`, permits one concurrent session, and uses normal permission
+`itphlies-codex`, permits up to 32 concurrent sessions, and uses normal permission
 prompts (`--permission-mode default`). No permission-bypass flags are used.
+Sessions start in the same directory; avoid simultaneous edits to the same files.
 
 The user manager lingers, so the service starts on boot and survives SSH
 logout. Initial user-manager startup waits for the ZFS home preparation;

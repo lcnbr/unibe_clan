@@ -44,7 +44,7 @@
         exit 1
       fi
       exec ${lib.getExe config.programs.claude-code.package} remote-control \
-        --name itphlies-codex --spawn same-dir --capacity 1 --permission-mode default
+        --name itphlies-codex --spawn same-dir --capacity 32 --permission-mode default
     '';
   };
   standaloneFlakeSource = pkgs.writeText "codex-flake-${codexUsername}.nix" ''

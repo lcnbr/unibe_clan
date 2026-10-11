@@ -25,6 +25,20 @@ configured Linux user (including signed-out users and tracker anchors), with
 their current OpenAI account mapping when known. Storage ownership stays with
 the Linux user when their OpenAI login changes.
 
+The responsive layout keeps the account overview and storage summaries up front.
+User mapping, reset history, and explanatory notes use native keyboard-accessible
+disclosures; their data and controls are still available. On narrow screens,
+tables become labelled cards without dropping fields or column sorting.
+Long account names and directory paths wrap inside their sections rather than
+forcing the whole page to scroll sideways.
+
+Live capacity snapshots are coalesced to at most one scheduled screen refresh
+per second. Hidden browser tabs and the inactive Capacity panel retain the latest
+snapshot without rebuilding their contents, and refresh on return. Unchanged
+presentations keep their DOM; timestamp freshness is updated separately, and
+history work is invalidated only by relevant data or view changes. Secondary
+views are not drawn until opened. Date and number formatters are reused.
+
 ### Storage
 
 Each row is ranked by authoritative home ZFS usage and shows used space, the

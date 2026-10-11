@@ -62,9 +62,12 @@
               go test -race ./...
               node --check internal/web/static/assets/account_logic.js
               node --check internal/web/static/assets/storage_logic.js
+              node --check internal/web/static/assets/render_logic.js
               node --check internal/web/static/assets/app.js
               node --test internal/web/account_logic_test.cjs
               node --test internal/web/storage_logic_test.cjs
+              node --test internal/web/render_logic_test.cjs
+              node --test internal/web/layout_test.cjs
               runHook postBuild
             '';
             installPhase = ''

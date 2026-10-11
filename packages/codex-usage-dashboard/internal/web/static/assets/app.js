@@ -28,6 +28,18 @@ const priorityBasisInputs = Array.from(document.querySelectorAll('input[name="pr
 const selectionCount = document.getElementById("selection-count");
 const accountLogic = window.AccountLogic;
 const storageLogic = window.StorageLogic;
+const renderLogic = window.RenderLogic;
+const userMappingSection = document.getElementById("user-mapping-section");
+const timelineSection = document.getElementById("timeline-section");
+const clockFormatter = new Intl.DateTimeFormat(undefined, {
+  weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
+const dayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+});
+const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const integerFormatter = new Intl.NumberFormat();
 const capacityTab = document.getElementById("capacity-tab");
 const storageTab = document.getElementById("storage-tab");
 const capacityPanel = document.getElementById("capacity-panel");
@@ -60,6 +72,18 @@ let userColumnSort = [];
 const openDisclosureKeys = new Set();
 const adjustmentDetailDefault = "";
 let activeDashboardTab = "capacity";
+let lastAccountSignature = "";
+let lastMappingSignature = "";
+let lastTimelineSignature = "";
+let lastHistorySignature = "";
+let historyVersion = 0;
+const historyByAccount = new Map();
+const normalizedHistoryByAccount = new Map();
+let statusRequestPending = false;
+let historyRequestPending = false;
+let lastStorageSignature = "";
+let lastCleanupSignature = "";
+let lastStorageSearch = "";
 let storageStatus = null;
 let storageRequestPending = false;
 let storageLastFetchAt = 0;
@@ -75,6 +99,24 @@ let cleanupCooldownPending = false;
 const cleanupPendingUsers = new Set();
 const cleanupUncertainUsers = new Set();
 const cleanupErrors = new Map();
+const capacityScheduler = renderLogic.createScheduler({
+  render: renderCapacity,
+  isActive: () => !document.hidden && activeDashboardTab === "capacity",
+  setTimer: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimer: (timer) => window.clearTimeout(timer),
+});
+
+function setText(element, text) {
+  if (element.textContent !== String(text)) element.textContent = String(text);
+}
+
+function setData(element, key, value) {
+  if (element.dataset[key] !== value) element.dataset[key] = value;
+}
+
+function formatDateTime(date) {
+  return dateTimeFormatter.format(date);
+}
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -91,7 +133,7 @@ function timeNode(className, date, text) {
   const element = node("time", className, text);
   if (date) {
     element.dateTime = date.toISOString();
-    element.title = date.toLocaleString();
+    element.title = formatDateTime(date);
   }
   return element;
 }
@@ -127,22 +169,11 @@ function formatClock(value, seconds = true) {
   if (!date) {
     return "Reset unavailable";
   }
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  }).format(date);
+  return clockFormatter.format(date);
 }
 
 function formatDay(date) {
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).format(date);
+  return dayFormatter.format(date);
 }
 
 function relativeTime(value) {
@@ -155,17 +186,16 @@ function relativeTime(value) {
   if (absolute < 8) {
     return "Just now";
   }
-  const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
   if (absolute < 90) {
-    return formatter.format(deltaSeconds, "second");
+    return relativeTimeFormatter.format(deltaSeconds, "second");
   }
   if (absolute < 5400) {
-    return formatter.format(Math.round(deltaSeconds / 60), "minute");
+    return relativeTimeFormatter.format(Math.round(deltaSeconds / 60), "minute");
   }
   if (absolute < 129600) {
-    return formatter.format(Math.round(deltaSeconds / 3600), "hour");
+    return relativeTimeFormatter.format(Math.round(deltaSeconds / 3600), "hour");
   }
-  return formatter.format(Math.round(deltaSeconds / 86400), "day");
+  return relativeTimeFormatter.format(Math.round(deltaSeconds / 86400), "day");
 }
 
 function countdown(value) {
@@ -214,10 +244,7 @@ function accountPlan(account) {
 }
 
 function historyFor(accountKey) {
-  if (!historyStatus || !Array.isArray(historyStatus.accounts)) {
-    return null;
-  }
-  return historyStatus.accounts.find((entry) => entry.accountKey === accountKey) || null;
+  return historyByAccount.get(accountKey) || null;
 }
 
 function adjustmentsFor(accountKey) {
@@ -226,7 +253,8 @@ function adjustmentsFor(accountKey) {
 }
 
 function resetPointsFor(accountKey) {
-  return accountLogic.accountResetPoints(historyFor(accountKey));
+  const normalized = normalizedHistoryByAccount.get(accountKey);
+  return normalized ? normalized.resetPoints : [];
 }
 
 function adjustmentID(accountKey, adjustment) {
@@ -262,7 +290,7 @@ function adjustmentDescription(adjustment, compact = false) {
     }
   }
   const detected = validDate(adjustment.detectedAt);
-  const detectedText = detected ? detected.toLocaleString() : "an unknown time";
+  const detectedText = detected ? formatDateTime(detected) : "an unknown time";
   if (compact) {
     return `${parts.join(" · ")} · detected ${detectedText}`;
   }
@@ -395,10 +423,10 @@ function displayedAccounts() {
 
 function updateViewControls(accountCount) {
   const priorityActive = sortMode === "priority";
-  sortModeButton.textContent = priorityActive ? "Sort alphabetically" : "Sort by priority";
-  priorityBasisGroup.disabled = !priorityActive;
+  setText(sortModeButton, priorityActive ? "Sort alphabetically" : "Sort by priority");
+  if (priorityBasisGroup.disabled !== !priorityActive) priorityBasisGroup.disabled = !priorityActive;
   const total = currentStatus && Array.isArray(currentStatus.accounts) ? currentStatus.accounts.length : 0;
-  selectionCount.textContent = `Showing ${accountCount} of ${total} accounts`;
+  setText(selectionCount, `Showing ${accountCount} of ${total} accounts`);
 }
 
 function statusPresentation(account) {
@@ -445,7 +473,7 @@ function appendRemainingMeter(parent, remaining, used, label) {
 
 function formattedInteger(value) {
   return Number.isSafeInteger(value) && value >= 0
-    ? new Intl.NumberFormat().format(value)
+    ? integerFormatter.format(value)
     : "—";
 }
 
@@ -464,9 +492,34 @@ function appendDisclosure(parent, summaryText, items, itemClass, disclosureKey) 
   }
   details.append(node("summary", "cell-disclosure-summary", summaryText));
   const list = node("ul", "cell-disclosure-list");
-  items.forEach((item) => list.append(node("li", itemClass, item)));
+  items.forEach((item) => {
+    const entry = node("li", itemClass);
+    if (item && item.nodeType) entry.append(item);
+    else entry.textContent = String(item);
+    list.append(entry);
+  });
   details.append(list);
   parent.append(details);
+}
+
+function chatDetail(account, chat, includeUsername = false) {
+  const detail = node("span", "chat-detail");
+  detail.dataset.chatAccount = account.accountKey;
+  detail.dataset.chatUsername = chat.username || "";
+  detail.dataset.chatTask = chat.taskName || "";
+  detail.dataset.chatIndex = String(accountLogic.accountChats(account).indexOf(chat));
+  const label = `${chat.taskName || "Untitled chat"}${includeUsername ? ` — ${chat.username || "unknown"}` : ""} — updated `;
+  detail.append(document.createTextNode(label));
+  const time = node("span", "chat-observed", relativeTime(chat.updatedAt));
+  time.dataset.relativeTime = chat.updatedAt || "";
+  detail.append(time);
+  return detail;
+}
+
+function labelTableRow(row, columns) {
+  Array.from(row.children).forEach((cell, index) => {
+    if (columns[index]) cell.dataset.label = columns[index].label;
+  });
 }
 
 function focusedSortKey(root) {
@@ -686,7 +739,7 @@ function renderAccountSummary(accounts) {
   ACCOUNT_SORT_COLUMNS.forEach((column) => {
     headingRow.append(sortableHeading(column, accountColumnSort, (key) => {
       accountColumnSort = accountLogic.nextColumnSort(accountColumnSort, key);
-      renderAccountSummary(displayedAccounts());
+      render();
       screenReaderStatus.textContent = columnSortAnnouncement("Account overview", ACCOUNT_SORT_COLUMNS, accountColumnSort);
     }));
   });
@@ -829,7 +882,7 @@ function renderAccountSummary(accounts) {
       appendDisclosure(
         chatsCell,
         accountLogic.chatStateSummary(chatStatus.chats),
-        chatStatus.chats.map((chat) => `${chat.taskName || "Untitled chat"} — ${chat.username || "unknown"} — updated ${relativeTime(chat.updatedAt)}`),
+        chatStatus.chats.map((chat) => chatDetail(account, chat, true)),
         "chat-list-item",
         accountLogic.disclosureKey(account, "active-chats"),
       );
@@ -853,8 +906,10 @@ function renderAccountSummary(accounts) {
 
     const observedValue = accountLogic.observedTimestamp(account.observedAt, account.lastSeenAt);
     const observedCell = node("td", "observed-cell", relativeTime(observedValue));
-    observedCell.dataset.relativeTime = observedValue === null ? "" : String(observedValue);
+    observedCell.dataset.accountObserved = account.accountKey;
+    observedCell.dataset.relativeTime = observedValue === null ? "" : new Date(observedValue).toISOString();
     row.append(observedCell);
+    labelTableRow(row, ACCOUNT_SORT_COLUMNS);
     body.append(row);
   });
 
@@ -874,6 +929,7 @@ function renderAccountSummary(accounts) {
   totalLabel.scope = "row";
   totalLabel.colSpan = ACCOUNT_SORT_COLUMNS.findIndex((column) => column.key === "lifetime");
   const totalCell = node("td", "lifetime-total-cell");
+  totalCell.dataset.label = "Total lifetime tokens";
   const lifetimeTotal = accountLogic.totalLifetimeTokens(accounts);
   const totalDisplay = accountLogic.compactTokenCount(lifetimeTotal);
   const totalValue = node("strong", totalDisplay === "—" ? "unavailable-value" : "lifetime-total-value", totalDisplay);
@@ -939,7 +995,7 @@ function renderUserMapping(accounts) {
   USER_SORT_COLUMNS.forEach((column) => {
     headingRow.append(sortableHeading(column, userColumnSort, (key) => {
       userColumnSort = accountLogic.nextColumnSort(userColumnSort, key);
-      renderUserMapping(displayedAccounts());
+      render();
       screenReaderStatus.textContent = columnSortAnnouncement("User to account mapping", USER_SORT_COLUMNS, userColumnSort);
     }));
   });
@@ -965,6 +1021,7 @@ function renderUserMapping(accounts) {
 
     const version = accountLogic.codexVersion(user);
     const versionCell = node("td", version === "—" ? "mapping-version unavailable-value" : "mapping-version", version);
+    versionCell.dataset.versionUser = user.username || "";
     const versionObservedAt = user && user.codexVersionObservedAt ? user.codexVersionObservedAt : "";
     versionCell.title = version === "—"
       ? "No per-user Codex CLI version has been observed"
@@ -978,7 +1035,7 @@ function renderUserMapping(accounts) {
       appendDisclosure(
         chatsCell,
         accountLogic.chatStateSummary(chatStatus.chats),
-        chatStatus.chats.map((chat) => `${chat.taskName || "Untitled chat"} — updated ${relativeTime(chat.updatedAt)}`),
+        chatStatus.chats.map((chat) => chatDetail(account, chat)),
         "chat-list-item",
         accountLogic.userChatDisclosureKey(account, user),
       );
@@ -1004,8 +1061,10 @@ function renderUserMapping(accounts) {
 
     const observedValue = accountLogic.observedTimestamp(user.lastSeenAt, user.lastGoodAt);
     const observedCell = node("td", "mapping-observed", relativeTime(observedValue));
-    observedCell.dataset.relativeTime = observedValue === null ? "" : String(observedValue);
+    observedCell.dataset.userObserved = user.username || "";
+    observedCell.dataset.relativeTime = observedValue === null ? "" : new Date(observedValue).toISOString();
     row.append(observedCell);
+    labelTableRow(row, USER_SORT_COLUMNS);
     body.append(row);
   });
 
@@ -1032,15 +1091,8 @@ function localDayStart(value) {
 }
 
 function resetWindowsFor(account) {
-  const entry = historyFor(account.accountKey);
-  const windows = [];
-  if (entry && Array.isArray(entry.events)) {
-    entry.events.forEach((event) => {
-      if (event && event.resetsAt && event.windowStartedAt) {
-        windows.push({ ...event, kind: "history" });
-      }
-    });
-  }
+  const normalized = normalizedHistoryByAccount.get(account.accountKey);
+  const windows = normalized ? normalized.windows.slice() : [];
   const active = anchoredReset(account);
   if (active && active.resetsAt && active.windowStartedAt) {
     const duplicate = windows.some((event) => Number(event.resetsAt) === Number(active.resetsAt));
@@ -1136,7 +1188,7 @@ function renderTimelineWindow(lane, windowValue, geometry, account, resetPoints)
   if (!representedByResetPoint && end >= geometry.start && end <= geometry.end) {
     const marker = node("span", `reset-marker ${windowValue.kind === "active" ? "next" : "past"}`);
     marker.style.left = `${timelineLeft(end, geometry)}px`;
-    marker.title = `${windowValue.kind === "active" ? "Next reset" : "Completed reset"}: ${new Date(end).toLocaleString()}`;
+    marker.title = `${windowValue.kind === "active" ? "Next reset" : "Completed reset"}: ${formatDateTime(new Date(end))}`;
     marker.setAttribute("aria-hidden", "true");
     lane.append(marker);
   }
@@ -1153,22 +1205,22 @@ function resetPointDescription(point) {
     const priorAt = validDate(point.previousScheduledAt, true);
     const nextAt = validDate(point.nextScheduledAt, true);
     const details = [
-      `Inferred early reset at ${resetAt.toLocaleString()}`,
+      `Inferred early reset at ${formatDateTime(resetAt)}`,
       `${used}% used immediately before the observed drop`,
       "inferred from usage falling before the prior schedule; not provider-confirmed",
     ];
     if (priorAt) {
-      details.push(`previously scheduled for ${priorAt.toLocaleString()}`);
+      details.push(`previously scheduled for ${formatDateTime(priorAt)}`);
     }
     if (nextAt) {
-      details.push(`next schedule moved to ${nextAt.toLocaleString()}`);
+      details.push(`next schedule moved to ${formatDateTime(nextAt)}`);
     }
     if (detectedAt) {
-      details.push(`detected ${detectedAt.toLocaleString()}`);
+      details.push(`detected ${formatDateTime(detectedAt)}`);
     }
     return details.join("; ");
   }
-  return `Scheduled reset at ${resetAt.toLocaleString()}; ${used}% used immediately before reset`;
+  return `Scheduled reset at ${formatDateTime(resetAt)}; ${used}% used immediately before reset`;
 }
 
 function renderTimelineResetPoint(lane, point, geometry, account, sourceAdjustment) {
@@ -1260,7 +1312,9 @@ function renderTimeline(accounts) {
     } else if (usage && isFloatingUnusedWindow(account, usage)) {
       summary = "Starts on next use";
     }
-    label.append(node("span", "", summary));
+    const laneSummary = node("span", "", summary);
+    if (active && active.resetsAt) laneSummary.dataset.countdown = String(active.resetsAt);
+    label.append(laneSummary);
     lane.append(label);
 
     const windows = resetWindowsFor(account);
@@ -1313,7 +1367,7 @@ function renderTimeline(accounts) {
       ? validDate(adjustments[adjustments.length - 1].detectedAt)
       : null;
     const adjustmentSummary = adjustments.length > 0
-      ? ` ${adjustments.length} server adjustment${adjustments.length === 1 ? "" : "s"} tracked; most recent detected ${recentAdjustmentAt ? recentAdjustmentAt.toLocaleString() : "at an unknown time"}.`
+      ? ` ${adjustments.length} server adjustment${adjustments.length === 1 ? "" : "s"} tracked; most recent detected ${recentAdjustmentAt ? formatDateTime(recentAdjustmentAt) : "at an unknown time"}.`
       : " No server adjustments tracked yet.";
     accessible.textContent = currentSummary + historySummary + adjustmentSummary;
     lane.append(accessible);
@@ -1366,7 +1420,7 @@ function renderTimeline(accounts) {
       ? ` ${inferredCount} early reset${inferredCount === 1 ? " is" : "s are"} inferred from usage dropping before schedule, not provider-confirmed.`
       : "";
     trackingCopy.textContent = since
-      ? `Reset history since ${since.toLocaleString()}; server adjustments since ${adjustmentsSince ? adjustmentsSince.toLocaleString() : since.toLocaleString()}. Retained for ${accountLogic.historyRetentionDays(historyStatus.retentionDays, DEFAULT_HISTORY_DAYS)} days.${inferenceCopy}`
+      ? `Reset history since ${formatDateTime(since)}; server adjustments since ${formatDateTime(adjustmentsSince || since)}. Retained for ${accountLogic.historyRetentionDays(historyStatus.retentionDays, DEFAULT_HISTORY_DAYS)} days.${inferenceCopy}`
       : "Scroll left to review completed weekly windows and server adjustments.";
   } else {
     trackingCopy.classList.remove("warning-copy");
@@ -1375,38 +1429,120 @@ function renderTimeline(accounts) {
 }
 
 function render() {
+  capacityScheduler.request();
+}
+
+function sectionOpen(section) {
+  return !section || section.open;
+}
+
+function updateCapacityFreshness() {
+  const accounts = new Map(currentStatus.accounts.map((account) => [account.accountKey, account]));
+  const users = new Map((currentStatus.unassignedUsers || []).map((user) => [user.username, user]));
+  currentStatus.accounts.forEach((account) => (account.users || []).forEach((user) => users.set(user.username, user)));
+  accountsRoot.querySelectorAll("[data-account-observed]").forEach((element) => {
+    const account = accounts.get(element.dataset.accountObserved);
+    const observed = accountLogic.observedTimestamp(account && account.observedAt, account && account.lastSeenAt);
+    setData(element, "relativeTime", observed === null ? "" : new Date(observed).toISOString());
+  });
+  if (sectionOpen(userMappingSection)) {
+    userMappingRoot.querySelectorAll("[data-user-observed]").forEach((element) => {
+      const user = users.get(element.dataset.userObserved);
+      const observed = accountLogic.observedTimestamp(user && user.lastSeenAt, user && user.lastGoodAt);
+      setData(element, "relativeTime", observed === null ? "" : new Date(observed).toISOString());
+    });
+    userMappingRoot.querySelectorAll("[data-version-user]").forEach((element) => {
+      const user = users.get(element.dataset.versionUser);
+      const version = accountLogic.codexVersion(user);
+      const observed = user && user.codexVersionObservedAt || "";
+      const title = version === "—" ? "No per-user Codex CLI version has been observed"
+        : `Last observed Codex CLI for this user: ${version} — ${formatClock(observed, false)} (${relativeTime(observed)})`;
+      if (element.title !== title) {
+        element.title = title;
+        element.setAttribute("aria-label", title);
+      }
+    });
+  }
+  [accountsRoot, ...(sectionOpen(userMappingSection) ? [userMappingRoot] : [])].forEach((root) => {
+    root.querySelectorAll("[data-chat-account]").forEach((element) => {
+      const account = accounts.get(element.dataset.chatAccount);
+      const chat = accountLogic.accountChats(account)[Number(element.dataset.chatIndex)];
+      const time = element.querySelector("[data-relative-time]");
+      if (time && chat) setData(time, "relativeTime", chat.updatedAt || "");
+    });
+  });
+}
+
+function renderCapacity() {
   if (!currentStatus || !Array.isArray(currentStatus.accounts)) {
     return;
   }
   const accounts = displayedAccounts();
   updateViewControls(accounts.length);
-  renderAccountSummary(accounts);
-  renderUserMapping(accounts);
-  renderTimeline(accounts);
+  const activeResets = {};
+  const floatingWindows = {};
+  accounts.forEach((account) => {
+    activeResets[account.accountKey] = anchoredReset(account);
+    floatingWindows[account.accountKey] = isFloatingUnusedWindow(account, canonicalMainUsage(account));
+  });
+  const options = { activeResets, floatingWindows, localOnly: localunitarityOnly };
+  const accountSignature = renderLogic.accountTableSignature(accounts, {
+    ...options, sort: accountColumnSort, observedSort: accountColumnSort.some((column) => column.key === "observed"),
+  });
+  if (accountSignature !== lastAccountSignature) {
+    renderAccountSummary(accounts);
+    lastAccountSignature = accountSignature;
+  }
+  const mappingSignature = renderLogic.userMappingSignature(accounts, currentStatus.unassignedUsers, {
+    ...options, sort: userColumnSort, hideDummyUsers, observedSort: userColumnSort.some((column) => column.key === "observed"),
+  });
+  if (sectionOpen(userMappingSection) && mappingSignature !== lastMappingSignature) {
+    renderUserMapping(accounts);
+    lastMappingSignature = mappingSignature;
+  } else if (!sectionOpen(userMappingSection)) {
+    const count = accountLogic.userAccountRows(accounts, currentStatus.unassignedUsers, !localunitarityOnly)
+      .filter((row) => !hideDummyUsers || !accountLogic.isDummyUsername(row.user.username)).length;
+    setText(userMappingCount, `${count} user${count === 1 ? "" : "s"}`);
+  }
+  if (sectionOpen(timelineSection)) {
+    const timelineSignature = renderLogic.timelineSignature(accounts, {
+      ...options, historyVersion, width: timelineRoot.clientWidth,
+      smallViewport: window.matchMedia("(max-width: 620px)").matches, day: localDayStart(Date.now()).getTime(),
+    });
+    if (timelineSignature !== lastTimelineSignature) {
+      renderTimeline(accounts);
+      lastTimelineSignature = timelineSignature;
+    }
+  }
   demoBanner.hidden = activeDashboardTab === "storage" || !currentStatus.demo;
-  updatedAt.textContent = relativeTime(currentStatus.generatedAt);
+  setText(updatedAt, relativeTime(currentStatus.generatedAt));
   const generated = validDate(currentStatus.generatedAt);
   if (generated) {
     updatedAt.dateTime = generated.toISOString();
-    updatedAt.title = generated.toLocaleString();
+    updatedAt.title = formatDateTime(generated);
   }
+  updateCapacityFreshness();
+  updateClockText();
+  announceStatusChanges(currentStatus);
 }
 
 function updateClockText() {
-  document.querySelectorAll("[data-countdown]").forEach((element) => {
-    element.textContent = countdown(element.dataset.countdown);
+  if (document.hidden) return;
+  const roots = activeDashboardTab === "storage" ? [storagePanel] : [accountsRoot,
+    ...(sectionOpen(userMappingSection) ? [userMappingRoot] : []), ...(sectionOpen(timelineSection) ? [timelineRoot] : [])];
+  roots.forEach((root) => {
+    root.querySelectorAll("[data-countdown]").forEach((element) => setText(element, countdown(element.dataset.countdown)));
+    root.querySelectorAll("[data-relative-time]").forEach((element) => setText(element, relativeTime(element.dataset.relativeTime)));
+    root.querySelectorAll("[data-index-elapsed-start]").forEach((element) => {
+      const started = Date.parse(element.dataset.indexElapsedStart);
+      setText(element, storageLogic.formatElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000))));
+    });
   });
-  document.querySelectorAll("[data-relative-time]").forEach((element) => {
-    element.textContent = relativeTime(element.dataset.relativeTime);
-  });
-  document.querySelectorAll("[data-index-elapsed-start]").forEach((element) => {
-    const started = Date.parse(element.dataset.indexElapsedStart);
-    element.textContent = storageLogic.formatElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
-  });
-  if (currentStatus) {
-    updatedAt.textContent = relativeTime(currentStatus.generatedAt);
+  if (activeDashboardTab === "storage") updateCleanupControls();
+  if (currentStatus && activeDashboardTab === "capacity") {
+    setText(updatedAt, relativeTime(currentStatus.generatedAt));
   }
-  if (timelineRange) {
+  if (timelineRange && activeDashboardTab === "capacity" && sectionOpen(timelineSection)) {
     const line = timelineRoot.querySelector("[data-now-line]");
     if (line) {
       line.style.left = `${timelineLeft(Date.now(), timelineRange)}px`;
@@ -1432,6 +1568,9 @@ function acceptStatus(status) {
   latestStatusRevision = Number.isFinite(revision) ? revision : latestStatusRevision;
   currentStatus = status;
   render();
+}
+
+function announceStatusChanges(status) {
   const announcementSignature = JSON.stringify(status.accounts.map((account) => {
     const usage = canonicalMainUsage(account);
     return [
@@ -1452,7 +1591,7 @@ function acceptStatus(status) {
         user.codexVersion,
         user.activeChatsKnown,
       ]) : [],
-      accountLogic.accountChats(account).map((chat) => [chat.taskName, chat.username, chat.startedAt, chat.updatedAt]),
+      accountLogic.accountChats(account).map((chat) => [chat.taskName, chat.username, chat.startedAt]),
     ];
   }));
   if (announcementSignature !== lastAnnouncementSignature) {
@@ -1478,7 +1617,32 @@ function acceptHistory(history) {
   if (Number.isFinite(revision) && revision < latestHistoryRevision && !restarted) {
     return;
   }
+  const unchangedRevision = historyStatus && Number.isFinite(revision) && revision === latestHistoryRevision &&
+    history.trackingSince === historyStatus.trackingSince &&
+    history.adjustmentsTrackingSince === historyStatus.adjustmentsTrackingSince &&
+    history.retentionDays === historyStatus.retentionDays && Boolean(history.degraded) === Boolean(historyStatus.degraded);
   latestHistoryRevision = Number.isFinite(revision) ? revision : latestHistoryRevision;
+  if (unchangedRevision) {
+    historyStatus = history;
+    return;
+  }
+  const signature = renderLogic.historySignature(history);
+  if (signature === lastHistorySignature) {
+    historyStatus = history;
+    return;
+  }
+  lastHistorySignature = signature;
+  historyVersion += 1;
+  historyByAccount.clear();
+  normalizedHistoryByAccount.clear();
+  history.accounts.forEach((account) => {
+    historyByAccount.set(account.accountKey, account);
+    normalizedHistoryByAccount.set(account.accountKey, {
+      windows: (account.events || []).filter((event) => event && event.resetsAt && event.windowStartedAt)
+        .map((event) => ({ ...event, kind: "history" })),
+      resetPoints: accountLogic.accountResetPoints(account),
+    });
+  });
   const incomingAdjustmentIDs = new Set();
   history.accounts.forEach((account) => {
     if (Array.isArray(account.adjustments)) {
@@ -1494,7 +1658,7 @@ function acceptHistory(history) {
         added++;
       }
     });
-    if (added > 0) {
+    if (added > 0 && !document.hidden && activeDashboardTab === "capacity") {
       screenReaderStatus.textContent = `${added} new server adjustment${added === 1 ? "" : "s"} recorded.`;
     }
   }
@@ -1506,6 +1670,8 @@ function acceptHistory(history) {
 }
 
 async function fetchStatus() {
+  if (document.hidden || activeDashboardTab !== "capacity" || statusRequestPending) return;
+  statusRequestPending = true;
   try {
     const response = await fetch("/api/v1/status", {
       cache: "no-store",
@@ -1522,10 +1688,14 @@ async function fetchStatus() {
     if (!currentStatus) {
       setConnection("offline", "Unavailable");
     }
+  } finally {
+    statusRequestPending = false;
   }
 }
 
 async function fetchHistory() {
+  if (document.hidden || activeDashboardTab !== "capacity" || historyRequestPending) return;
+  historyRequestPending = true;
   try {
     const response = await fetch("/api/v1/history", {
       cache: "no-store",
@@ -1537,6 +1707,8 @@ async function fetchHistory() {
     acceptHistory(await response.json());
   } catch {
     // Current usage remains useful while retained history is unavailable.
+  } finally {
+    historyRequestPending = false;
   }
 }
 
@@ -1587,7 +1759,7 @@ function storageAmount(value, partial = false) {
   if (amount === null) {
     element.classList.add("unavailable-value");
   } else {
-    element.title = `${partial ? "At least " : ""}${amount.toLocaleString()} bytes`;
+    element.title = `${partial ? "At least " : ""}${integerFormatter.format(amount)} bytes`;
   }
   return element;
 }
@@ -1656,7 +1828,7 @@ function renderStorageIndexProgress(root) {
     metrics.append(elapsed);
   }
   for (const [label, value] of [["Files processed", progress.files], ["Directories visited", progress.directories]]) {
-    if (value !== null) metrics.append(storageTextMetric(label, value.toLocaleString()));
+    if (value !== null) metrics.append(storageTextMetric(label, integerFormatter.format(value)));
   }
   if (progress.allocatedBytes !== null) metrics.append(storageMetric("Allocated counted", progress.allocatedBytes));
   if (metrics.childElementCount) wrapper.append(metrics);
@@ -1792,8 +1964,8 @@ function renderStorageRoot(user, root) {
     const entries = storageLogic.bytes(root.entries);
     const skipped = storageLogic.bytes(root.skippedEntries);
     const scanCopy = [];
-    if (entries !== null) scanCopy.push(`${entries.toLocaleString()} entries measured`);
-    if (skipped !== null && skipped > 0) scanCopy.push(`${skipped.toLocaleString()} entries skipped`);
+    if (entries !== null) scanCopy.push(`${integerFormatter.format(entries)} entries measured`);
+    if (skipped !== null && skipped > 0) scanCopy.push(`${integerFormatter.format(skipped)} entries skipped`);
     if (partial) scanCopy.push(root.scanner === "duc" ? "Completed index with omissions: sizes are lower bounds" : "Partial scan: sizes are lower bounds");
     if (limitReason) scanCopy.push(limitReason);
     if (scanCopy.length) content.append(node("p", "storage-root-meta", scanCopy.join(" · ")));
@@ -1871,19 +2043,39 @@ function renderUserCleanup(user) {
   button.disabled = cleanupStatusUnavailable || !storageLogic.cleanupAvailable(cleanupStatus, user.username, demo, pending);
   button.addEventListener("click", () => startUserCleanup(user.username));
   const status = node("p", "storage-cleanup-status");
+  status.dataset.cleanupStatusUser = user.username;
   status.setAttribute("role", "status");
   const cooldown = storageLogic.cleanupCooldown(action);
   if (cooldown > 0) cleanupCooldownPending = true;
-  status.textContent = demo ? "Cleanup is disabled for preview data."
+  status.textContent = cleanupStatusText(user.username);
+  wrapper.append(button, status, node("p", "storage-cleanup-scope", "Unused uv cache only. Cached environments may be rebuilt later. Project files, local virtual environments, build targets and history stay untouched; busy caches are skipped."));
+  return wrapper;
+}
+
+function cleanupStatusText(username) {
+  const action = storageLogic.cleanupAction(cleanupStatus, username);
+  const pending = cleanupPendingUsers.has(username) || cleanupUncertainUsers.has(username);
+  const cooldown = storageLogic.cleanupCooldown(action);
+  return storageStatus && storageStatus.demo ? "Cleanup is disabled for preview data."
     : pending ? "Checking cleanup progress; apps will not be stopped."
     : action && action.state === "running" ? storageLogic.cleanupStateText(action)
     : cleanupStatusUnavailable ? "Cleanup availability could not be loaded. Checking again shortly."
-    : cleanupErrors.has(user.username) ? cleanupErrors.get(user.username)
+    : cleanupErrors.has(username) ? cleanupErrors.get(username)
     : !cleanupStatus ? "Loading cleanup availability…"
     : !cleanupStatus.enabled ? "Cleanup is disabled on this host."
     : `${storageLogic.cleanupStateText(action)}${cooldown > 0 && action && action.state !== "running" ? ` Retry in ${cooldown}s.` : ""}`;
-  wrapper.append(button, status, node("p", "storage-cleanup-scope", "Unused uv cache only. Cached environments may be rebuilt later. Project files, local virtual environments, build targets and history stay untouched; busy caches are skipped."));
-  return wrapper;
+}
+
+function updateCleanupControls() {
+  storageUsersRoot.querySelectorAll("button[data-cleanup-user]").forEach((button) => {
+    const username = button.dataset.cleanupUser;
+    const action = storageLogic.cleanupAction(cleanupStatus, username);
+    const pending = cleanupPendingUsers.has(username) || cleanupUncertainUsers.has(username);
+    const disabled = cleanupStatusUnavailable || !storageLogic.cleanupAvailable(cleanupStatus, username, Boolean(storageStatus && storageStatus.demo), pending);
+    if (button.disabled !== disabled) button.disabled = disabled;
+    setText(button, pending || action && action.state === "running" ? "Pruning uv cache…" : "Safe cleanup · uv cache");
+  });
+  storageUsersRoot.querySelectorAll("[data-cleanup-status-user]").forEach((element) => setText(element, cleanupStatusText(element.dataset.cleanupStatusUser)));
 }
 
 async function fetchCleanup() {
@@ -2015,8 +2207,12 @@ function renderStorageUser(user) {
   return wrapper;
 }
 
-function renderStorage() {
-  if (!storageStatus) return;
+function renderStorage(force = false) {
+  if (!storageStatus || document.hidden || activeDashboardTab !== "storage") return;
+  const signature = renderLogic.storageSignature(storageStatus);
+  const cleanupSignature = cleanupRenderSignature();
+  if (!force && signature === lastStorageSignature && cleanupSignature === lastCleanupSignature &&
+    storageSearch.value === lastStorageSearch && Date.now() - storageLastRenderAt < 60000) return;
   [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")].forEach((details) => {
     storageDisclosureState.set(details.dataset.storageKey, details.open);
   });
@@ -2035,6 +2231,9 @@ function renderStorage() {
   storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest home ZFS usage first`;
   storageDemoBanner.hidden = !storageStatus.demo;
   storageLastRenderAt = Date.now();
+  lastStorageSignature = signature;
+  lastCleanupSignature = cleanupSignature;
+  lastStorageSearch = storageSearch.value;
   storageProgressRenderedStates.clear();
   storageLogic.snapshotProgressRoots(storageStatus).forEach((root) => {
     const progress = storageLogic.indexProgress(root, storageLastRenderAt);
@@ -2050,6 +2249,11 @@ function renderStorage() {
     if (target && !target.disabled) target.focus({ preventScroll: true });
     else if (target) target.closest("details.storage-user").querySelector("summary").focus({ preventScroll: true });
   }
+}
+
+function cleanupRenderSignature() {
+  return JSON.stringify([renderLogic.storageSignature(cleanupStatus), cleanupStatusUnavailable, Array.from(cleanupPendingUsers),
+    Array.from(cleanupUncertainUsers), Array.from(cleanupErrors)]);
 }
 
 async function fetchStorage() {
@@ -2070,7 +2274,7 @@ async function fetchStorage() {
     const snapshot = await response.json();
     if (!storageLogic.validSnapshot(snapshot)) throw new Error("invalid storage snapshot");
     if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
-    renderStorage();
+    if (renderLogic.storageSignature(storageStatus) !== lastStorageSignature || cleanupRenderSignature() !== lastCleanupSignature) renderStorage();
     if (Date.now() - cleanupLastFetchAt >= 60000) fetchCleanup();
     storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ${storageLogic.storagePollInterval(storageStatus) === 5000
       ? "Index progress refreshes every 5s" : "ZFS accounting and indexes refresh independently"}`;
@@ -2095,7 +2299,7 @@ function expireStorageProgressHeartbeat() {
     return progress && ["indexing", "exporting"].includes(root.indexProgress.state) &&
       progress.state === "interrupted" && storageProgressRenderedStates.get(root.path) !== "interrupted";
   });
-  if (changed) renderStorage();
+  if (changed) renderStorage(true);
 }
 
 function pollStorage() {
@@ -2119,7 +2323,13 @@ function setDashboardTab(tab, updateHash = false) {
   demoBanner.hidden = showStorage || !currentStatus || !currentStatus.demo;
   if (updateHash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${activeDashboardTab}`);
   if (showStorage) fetchStorage();
-  else if (currentStatus) renderTimeline(displayedAccounts());
+  else {
+    render();
+    fetchStatus();
+    fetchHistory();
+  }
+  capacityScheduler.visibilityChanged();
+  updateClockText();
 }
 
 [capacityTab, storageTab].forEach((tab, index, tabs) => {
@@ -2138,7 +2348,19 @@ storageSearch.addEventListener("input", renderStorage);
 storageRefresh.addEventListener("click", fetchStorage);
 window.addEventListener("hashchange", () => setDashboardTab(storageLogic.tabFromHash(window.location.hash)));
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && activeDashboardTab === "storage") fetchStorage();
+  capacityScheduler.visibilityChanged();
+  if (document.hidden) return;
+  updateClockText();
+  if (activeDashboardTab === "storage") fetchStorage();
+  else {
+    render();
+    fetchStatus();
+    fetchHistory();
+  }
+});
+
+[userMappingSection, timelineSection].filter(Boolean).forEach((section) => {
+  section.addEventListener("toggle", () => { if (section.open) render(); });
 });
 
 earlierButton.addEventListener("click", () => {
@@ -2159,7 +2381,7 @@ localunitarityFilter.addEventListener("change", () => {
 
 dummyUserFilter.addEventListener("change", () => {
   hideDummyUsers = dummyUserFilter.checked;
-  renderUserMapping(displayedAccounts());
+  render();
   screenReaderStatus.textContent = `${userMappingCount.textContent}. Dummy users ${hideDummyUsers ? "hidden" : "shown"}.`;
 });
 
@@ -2209,17 +2431,13 @@ if ("ResizeObserver" in window) {
   new ResizeObserver(() => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
-      if (currentStatus) {
-        renderTimeline(displayedAccounts());
-      }
+      if (currentStatus) render();
     }, 100);
   }).observe(timelineRoot);
 }
 
-fetchStatus();
-fetchHistory();
-connectEvents();
 setDashboardTab(storageLogic.tabFromHash(window.location.hash));
+connectEvents();
 window.setInterval(updateClockText, 1000);
 window.setInterval(fetchStatus, 60000);
 window.setInterval(fetchHistory, 60000);

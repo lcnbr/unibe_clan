@@ -693,6 +693,8 @@ h1 {
   border-bottom: 1px solid var(--line-soft);
   text-align: left;
   vertical-align: middle;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .user-mapping-table thead th {
@@ -828,6 +830,8 @@ h1 {
   border-bottom: 1px solid var(--line-soft);
   text-align: left;
   vertical-align: middle;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .account-table thead th {
@@ -1141,6 +1145,44 @@ h1 {
 .status-pill.error {
   color: var(--red);
   background: transparent;
+}
+
+/* Fixed-width columns must contain the whole value, even with a wider system
+   font, a long localized date, or a larger chat count. Let rows grow instead of
+   allowing non-wrapping descendants to paint over their neighboring cells. */
+.account-table :is(
+  .account-email,
+  .username,
+  .email,
+  .usage-credits-value,
+  .lifetime-value,
+  .lifetime-total-value,
+  .reset-clock,
+  .idle-window,
+  .countdown,
+  .reset-explainer,
+  .chat-coverage,
+  .status-pill,
+  .cell-disclosure summary
+),
+.user-mapping-table :is(
+  .mapping-username,
+  .mapping-account,
+  .mapping-version,
+  .chat-coverage,
+  .status-pill,
+  .cell-disclosure summary
+) {
+  max-width: 100%;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.account-table .sort-header-label,
+.user-mapping-table .sort-header-label {
+  overflow-wrap: anywhere;
 }
 
 .unavailable-value {

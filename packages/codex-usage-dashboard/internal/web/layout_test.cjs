@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const html = fs.readFileSync(path.join(__dirname, "static/index.html"), "utf8");
+const css = fs.readFileSync(path.join(__dirname, "static/assets/styles.css"), "utf8");
 
 test("dashboard controls and data regions keep unique stable identifiers", () => {
   const ids = Array.from(html.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
@@ -43,4 +44,17 @@ test("render scheduler loads before the app without external scripts", () => {
   assert.ok(scripts.indexOf("/assets/render_logic.js") < scripts.indexOf("/assets/app.js"));
   assert.ok(scripts.every((src) => src.startsWith("/assets/")));
   assert.match(html, /name="viewport" content="width=device-width, initial-scale=1"/);
+});
+
+test("table values wrap without hiding full dates, status labels, and disclosure summaries", () => {
+  const rule = css.match(/\.account-table :is\([\s\S]*?\),\s*\.user-mapping-table :is\([\s\S]*?\)\s*\{([^}]+)\}/);
+  assert.ok(rule, "both fixed-column tables contain their full values");
+  for (const selector of [".reset-clock", ".countdown", ".status-pill", ".cell-disclosure summary", ".mapping-version", ".account-email"]) {
+    assert.ok(rule[0].includes(selector), `${selector} allows full-value wrapping`);
+  }
+  assert.match(rule[1], /max-width:\s*100%/);
+  assert.match(rule[1], /white-space:\s*normal/);
+  assert.match(rule[1], /overflow-wrap:\s*anywhere/);
+  assert.match(rule[1], /overflow:\s*visible/);
+  assert.doesNotMatch(rule[1], /(?:text-overflow:\s*ellipsis|overflow:\s*hidden|line-clamp)/);
 });

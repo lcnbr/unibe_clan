@@ -129,6 +129,8 @@ in {
   systemd.tmpfiles.rules = [
     "d /common/claude 0700 codex users -"
     "L /usr/bin/uname - - - - /run/current-system/sw/bin/uname"
+    # Preview clients may read HTML with an absolute /bin/cat path.
+    "L /bin/cat - - - - /run/current-system/sw/bin/cat"
   ];
 
   # Duc indexes the full accessible directory trees in the background; only

@@ -29,6 +29,37 @@ Review and build the resulting change before running
 explicit tested Codex version in `service-modules/codex-usage-dashboard.nix`;
 bump it only after validating the new CLI's app-server protocol.
 
+## Context window on itphlies
+
+The host configures `lcnbr` and the ten fixed Codex accounts with a
+1,000,000-token context window and automatic compaction at 900,000 tokens.
+These are the supported `model_context_window` and
+`model_auto_compact_token_limit` settings; model choices are not changed.
+The current GPT-6 Astra and Sol models support up to 1,050,000 tokens.
+See the [official model limits](https://developers.openai.com/api/docs/models/gpt-6-astra)
+and [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
+Longer contexts can increase latency and credit consumption. If selecting a
+model with a smaller limit, lower these overrides to match that model.
+
+Account-owned `codex-context-size-*` oneshot services merge only the two
+top-level keys into the private, writable `~/.codex/config.toml` after ZFS home
+mounts are ready. Existing comments, profiles, models and unrelated preferences
+are preserved; authentication and session files are not read or modified.
+The first original config is retained privately as
+`config.toml.before-context-size`. Unsafe symlinks, foreign-owned files,
+malformed TOML and detected concurrent edits are rejected without overwriting settings.
+This avoids taking over `lcnbr`'s independent Home Manager configuration.
+
+Activation does not interrupt running agents. Existing CLI sessions retain
+their startup configuration; relaunch/resume them when ready to use the new
+limits. Remote clients can also override defaults in their session settings.
+
+Check the helper without touching account data:
+
+```console
+nix build path:.#checks.x86_64-linux.codex-context-size
+```
+
 ## Claude Code and Remote Control
 
 All ten accounts also receive the pinned `claude-code` package. Its native

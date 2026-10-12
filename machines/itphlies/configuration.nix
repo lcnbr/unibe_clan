@@ -22,6 +22,7 @@ in {
     ../../modules/user-disko.nix
     ../../modules/shared.nix
     ../../modules/zfs-user-management.nix
+    ../../modules/codex-context-size.nix
   ];
 
   unibe.userListFile = ../../user-lists/itphlies.nix;

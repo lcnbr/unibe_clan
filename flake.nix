@@ -157,6 +157,8 @@
               nixpkgs = inputs.nixpkgs;
               inherit system;
             };
+            codex-context-size =
+              (pkgs.callPackage ./home-manager/codex/context-size-package.nix {}).tests.context-size;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             codex-cli = inputs.codex-nix.packages.${system}.default;

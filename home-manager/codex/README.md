@@ -1,6 +1,6 @@
 # Shared Codex homes
 
-`home.nix` is the common Home Manager source for the ten `codex*` accounts
+`home.nix` is the common Home Manager source for the eleven managed `codex*` accounts
 on itphlies. The deployed shared checkout is `/common/nix/clan`, so every user
 in the `users` group can edit:
 
@@ -10,7 +10,7 @@ in the `users` group can edit:
 
 `nh home switch` automatically selects the caller's entry from the shared
 flake and updates that account. A Clan/NixOS deployment applies the same source
-to all ten accounts. The `.codex` authentication directory is intentionally
+to all managed accounts. The `.codex` authentication directory is intentionally
 outside Home Manager and is never copied into the repository.
 
 ## Updating Codex
@@ -31,7 +31,7 @@ bump it only after validating the new CLI's app-server protocol.
 
 ## Context window on itphlies
 
-The host configures `lcnbr` and the ten fixed Codex accounts with a
+The host configures `lcnbr` and the managed Codex accounts with a
 1,000,000-token context window and automatic compaction at 900,000 tokens.
 These are the supported `model_context_window` and
 `model_auto_compact_token_limit` settings; model choices are not changed.
@@ -62,8 +62,8 @@ nix build path:.#checks.x86_64-linux.codex-context-size
 
 ## Claude Code and Remote Control
 
-All ten accounts also receive the pinned `claude-code` package. Its native
-binary and runtime dependencies live in the shared Nix store, not ten copies
+All managed accounts also receive the pinned `claude-code` package. Its native
+binary and runtime dependencies live in the shared Nix store, not separate copies
 in the users' home quotas. Nix manages updates; Claude's self-updater is off.
 
 `claude-code.nix` overrides only the official release manifest in
@@ -105,7 +105,7 @@ Build one standalone activation with:
 nix build path:./home-manager/codex#homeConfigurations.codex.activationPackage
 ```
 
-A Clan deployment activates the same module for all ten accounts; no restart
+A Clan deployment activates the same module for all managed accounts; no restart
 of existing Codex sessions is necessary.
 
 ### Persistent server for codex

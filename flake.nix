@@ -159,6 +159,7 @@
             };
             codex-context-size =
               (pkgs.callPackage ./home-manager/codex/context-size-package.nix {}).tests.context-size;
+            zfs-user-home-init = import ./modules/tests/zfs-user-home-init-test.nix { inherit pkgs; };
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             codex-cli = inputs.codex-nix.packages.${system}.default;

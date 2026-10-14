@@ -1,6 +1,30 @@
 let
   shared = import ./itppeach-itphlies.nix;
 
+  # Host-local project accounts retain codex's existing public SSH keys and
+  # non-admin groups. Never duplicate authentication/session state between users.
+  codexAccess = builtins.head (builtins.filter (user: user.name == "codex") shared.users);
+  additionalUsers = map (identity:
+    codexAccess
+    // identity
+    // {
+      # The ZFS service creates and mounts the home before seeding any files.
+      createHome = false;
+    }) [
+    {
+      name = "codex-4";
+      uid = 1133;
+    }
+    {
+      name = "external";
+      uid = 1134;
+    }
+    {
+      name = "lattice";
+      uid = 1135;
+    }
+  ];
+
   dummyUsers = [
     {
       name = "codex-dummy-0";
@@ -56,5 +80,5 @@ shared
 // {
   # These anchor-only users exist on itphlies, not on itppeach. Their homes
   # are covered by the host's normal per-user ZFS dataset management.
-  users = shared.users ++ dummyUsers;
+  users = shared.users ++ dummyUsers ++ additionalUsers;
 }

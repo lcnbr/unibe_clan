@@ -3,6 +3,7 @@
   "codex-1"
   "codex-2"
   "codex-3"
+  "codex-4"
   "codex-dummy-0"
   "codex-dummy-1"
   "codex-dummy-2"

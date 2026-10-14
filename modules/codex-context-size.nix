@@ -7,7 +7,7 @@
 }:
 let
   # lcnbr has an independent Home Manager configuration. Keep this setting
-  # separate from the shared package/shell module for the ten Codex accounts.
+  # separate from the shared package/shell module for the managed Codex accounts.
   usernames = [ "lcnbr" ] ++ import ../home-manager/codex/users.nix;
   configureContextSize = pkgs.callPackage ../home-manager/codex/context-size-package.nix { };
 in

@@ -112,6 +112,16 @@ in {
     restartIfChanged = true;
 
     script = ''
+      # Verify the exact home mount before writes, then initialize missing
+      # entries as their owner. Existing private modes and contents are not
+      # recursively rewritten during an additive account deployment.
+      source ${./zfs-user-home-init.sh}
+      export ZFS_USER_HELPER_FILE=${./zfs-user-home-init.sh}
+      export ZFS_USER_FINDMNT_BIN=${pkgs.util-linux}/bin/findmnt
+      export ZFS_USER_RUNUSER_BIN=${pkgs.util-linux}/bin/runuser
+      export ZFS_USER_BASH_BIN=${pkgs.bash}/bin/bash
+      export ZFS_USER_SED_BIN=${pkgs.gnused}/bin/sed
+
       # Check if ZFS pool exists
       if ${pkgs.zfs}/bin/zfs list zroot/local/home >/dev/null 2>&1; then
         echo "Managing per-user ZFS datasets..."
@@ -126,80 +136,25 @@ in {
         ${builtins.concatStringsSep "\n" (map (user: ''
                     # Check if user exists in system before proceeding
                     if ! id ${user.name} >/dev/null 2>&1; then
-                      echo "User ${user.name} does not exist yet, skipping dataset creation"
-                      continue
+                      echo "User ${user.name} does not exist; refusing home initialization"
+                      exit 1
                     fi
 
+                    DATASET_CREATED=false
                     if ! ${pkgs.zfs}/bin/zfs list zroot/local/home/${user.name} >/dev/null 2>&1; then
                       echo "Creating ZFS dataset for user ${user.name}..."
                       ${pkgs.zfs}/bin/zfs create -o refquota=50G -o compression=lz4 -o mountpoint=/home/${user.name} zroot/local/home/${user.name} || {
                         echo "Failed to create dataset for ${user.name}"
-                        continue
+                        exit 1
                       }
-
-                      # Wait for mount to complete
-                      sleep 2
+                      DATASET_CREATED=true
                     fi
 
-                    # Always fix permissions (for both new and existing datasets)
-                    echo "Setting proper ownership and permissions for ${user.name}..."
-
-                    # Set home directory ownership and permissions
-                    chown ${user.name}:users /home/${user.name} 2>/dev/null || echo "Warning: Could not set ownership for /home/${user.name}"
-                    chmod 755 /home/${user.name} 2>/dev/null || echo "Warning: Could not set permissions for /home/${user.name}"
-
-                    # Create essential directories with proper ownership
-                    mkdir -p /home/${user.name}/.config /home/${user.name}/.local/share /home/${user.name}/.cache
-                    chown -R ${user.name}:users /home/${user.name}/.config /home/${user.name}/.local /home/${user.name}/.cache 2>/dev/null || echo "Warning: Could not set ownership for user directories"
-                    chmod -R 755 /home/${user.name}/.config /home/${user.name}/.local /home/${user.name}/.cache 2>/dev/null || echo "Warning: Could not set permissions for user directories"
-
-                    # Fix any existing files that might be owned by root
-                    find /home/${user.name} -user root -exec chown ${user.name}:users {} \; 2>/dev/null || true
-
-                    # Set up Home Manager config if it doesn't exist
-                    HM_CONFIG_DIR="/home/${user.name}/.config/home-manager"
-                    if [ ! -f "$HM_CONFIG_DIR/home.nix" ]; then
-                      echo "Setting up Home Manager config for ${user.name}..."
-                      mkdir -p "$HM_CONFIG_DIR"
-
-                      # Create home.nix from template
-                      if [ -r /etc/home-manager-templates/default-standalone-home.nix ]; then
-                        ${pkgs.gnused}/bin/sed 's/USERNAME_PLACEHOLDER/${user.name}/g' /etc/home-manager-templates/default-standalone-home.nix > "$HM_CONFIG_DIR/home.nix"
-
-                        # Create flake.nix
-                        cat > "$HM_CONFIG_DIR/flake.nix" << 'EOF'
-          {
-            description = "Home Manager configuration for ${user.name}";
-
-            inputs = {
-              nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-              home-manager.url = "github:nix-community/home-manager";
-              home-manager.inputs.nixpkgs.follows = "nixpkgs";
-            };
-
-            outputs = { nixpkgs, home-manager, ... }: {
-              homeConfigurations."${user.name}" = home-manager.lib.homeManagerConfiguration {
-                pkgs = nixpkgs.legacyPackages.x86_64-linux;
-                modules = [ ./home.nix ];
-              };
-            };
-          }
-          EOF
-
-                        # Create .gitignore
-                        cat > "$HM_CONFIG_DIR/.gitignore" << 'EOF'
-          result
-          result-*
-          EOF
-
-                        # Set proper ownership
-                        chown -R ${user.name}:users "$HM_CONFIG_DIR" 2>/dev/null || echo "Warning: Could not set ownership for Home Manager config"
-                        chmod -R 755 "$HM_CONFIG_DIR" 2>/dev/null || echo "Warning: Could not set permissions for Home Manager config"
-
-                        echo "✅ Created Home Manager config for ${user.name}"
-                      else
-                        echo "Warning: Home Manager template not found for ${user.name}"
-                      fi
+                    if ! zfs_user_prepare_home ${user.name} /home/${user.name} \
+                      zroot/local/home/${user.name} "$DATASET_CREATED" \
+                      /etc/home-manager-templates/default-standalone-home.nix; then
+                      echo "Refusing unsafe home initialization for ${user.name}"
+                      exit 1
                     fi
         '')
         userData.users)}

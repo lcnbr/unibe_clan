@@ -7,14 +7,7 @@
 }: let
   userData = import config.unibe.userListFile;
   dummyUserNames = map (index: "codex-dummy-${toString index}") (lib.range 0 5);
-  codexUserNames =
-    [
-      "codex"
-      "codex-1"
-      "codex-2"
-      "codex-3"
-    ]
-    ++ dummyUserNames;
+  codexUserNames = import ../../home-manager/codex/users.nix;
 in {
   imports = [
     ./memory-exclusions.nix
@@ -34,6 +27,7 @@ in {
       userSpec = lib.findFirst (u: u.name == userName) null userData.users;
     in {
       isNormalUser = true;
+      createHome = userSpec.createHome or true;
       uid = userSpec.uid;
       shell = userSpec.shell or null;
       extraGroups = (userSpec.extraGroups or []) ++ ["users"];
@@ -51,6 +45,11 @@ in {
     });
 
   users.groups = userData.groups;
+
+  # The generic seeder runs before new imperative ZFS home mounts are ready.
+  # Guarded zfs-user-datasets initialization now seeds templates after mounting;
+  # never write files into the parent /home dataset and hide them on mount.
+  system.activationScripts.setupUserHomes.text = lib.mkForce "";
 
   # These account workers intentionally share one centrally managed Home
   # Manager module. Their usernames and home paths are the only per-user

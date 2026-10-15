@@ -1,0 +1,158 @@
+{
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["*"],
+      "dst": ["*:*"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["autogroup:members"],
+      "dst": ["autogroup:self"],
+      "users": ["autogroup:nonroot", "root"]
+    },
+    {
+      "action": "accept",
+      "src": [
+        "autogroup:members",
+        "benruijl@github",
+        "kaelingre@gmail.com",
+        "lukas.simon125@gmail.com",
+        "45grrj4j8m@privaterelay.appleid.com"
+      ],
+      "dst": ["tag:itppeach"],
+      "users": [
+        "codex",
+        "codex-1",
+        "codex-2",
+        "codex-3",
+        "codex-4",
+        "codex-dummy-0",
+        "codex-dummy-1",
+        "codex-dummy-2",
+        "codex-dummy-3",
+        "codex-dummy-4",
+        "codex-dummy-5"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": ["lcnbr@github"],
+      "dst": ["tag:itppeach"],
+      "users": ["lcnbr"]
+    },
+    {
+      "action": "accept",
+      "src": ["benruijl@github"],
+      "dst": ["tag:itppeach"],
+      "users": ["ben"]
+    },
+    {
+      "action": "accept",
+      "src": ["valentin.hirschi@gmail.com"],
+      "dst": ["tag:itppeach"],
+      "users": ["vhirschi"]
+    },
+    {
+      "action": "accept",
+      "src": ["n.fink@bluewin.ch"],
+      "dst": ["tag:itppeach"],
+      "users": ["nfink"]
+    },
+    {
+      "action": "accept",
+      "src": ["seppanenkaapo@gmail.com"],
+      "dst": ["tag:itppeach"],
+      "users": ["kaapo"]
+    },
+    {
+      "action": "accept",
+      "src": ["zeno.ca@gmail.com"],
+      "dst": ["tag:itppeach"],
+      "users": ["zeno"]
+    },
+    {
+      "action": "accept",
+      "src": ["SecretGmG@github"],
+      "dst": ["tag:itppeach"],
+      "users": ["cedric"]
+    }
+  ],
+  "nodeAttrs": [
+    {
+      "target": ["autogroup:members"],
+      "attr": ["funnel"]
+    },
+    {
+      "target": ["100.87.156.102"],
+      "attr": ["funnel"]
+    }
+  ],
+  "tagOwners": {
+    "tag:itppeach": ["autogroup:admin"]
+  },
+  "sshTests": [
+    {
+      "src": "lcnbr@github",
+      "dst": ["tag:itppeach"],
+      "accept": ["lcnbr", "codex", "codex-4"],
+      "deny": ["root", "mercury", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "benruijl@github",
+      "dst": ["tag:itppeach"],
+      "accept": ["ben", "codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
+      "deny": ["root", "mercury", "lcnbr", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "valentin.hirschi@gmail.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["vhirschi", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "n.fink@bluewin.ch",
+      "dst": ["tag:itppeach"],
+      "accept": ["nfink", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "seppanenkaapo@gmail.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["kaapo", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "zeno.ca@gmail.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["zeno", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "SecretGmG@github",
+      "dst": ["tag:itppeach"],
+      "accept": ["cedric", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "external", "lattice"]
+    },
+    {
+      "src": "kaelingre@gmail.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "lukas.simon125@gmail.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    },
+    {
+      "src": "45grrj4j8m@privaterelay.appleid.com",
+      "dst": ["tag:itppeach"],
+      "accept": ["codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+    }
+  ]
+}

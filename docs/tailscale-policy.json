@@ -78,6 +78,18 @@
       "src": ["SecretGmG@github"],
       "dst": ["tag:itppeach"],
       "users": ["cedric"]
+    },
+    {
+      "action": "accept",
+      "src": ["kaelingre@gmail.com", "lukas.simon125@gmail.com"],
+      "dst": ["tag:itppeach"],
+      "users": ["external"]
+    },
+    {
+      "action": "accept",
+      "src": ["45grrj4j8m@privaterelay.appleid.com"],
+      "dst": ["tag:itppeach"],
+      "users": ["lattice"]
     }
   ],
   "nodeAttrs": [
@@ -139,20 +151,20 @@
     {
       "src": "kaelingre@gmail.com",
       "dst": ["tag:itppeach"],
-      "accept": ["codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
-      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+      "accept": ["external", "codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "lattice"]
     },
     {
       "src": "lukas.simon125@gmail.com",
       "dst": ["tag:itppeach"],
-      "accept": ["codex", "codex-4"],
-      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+      "accept": ["external", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "lattice"]
     },
     {
       "src": "45grrj4j8m@privaterelay.appleid.com",
       "dst": ["tag:itppeach"],
-      "accept": ["codex", "codex-4"],
-      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
+      "accept": ["lattice", "codex", "codex-4"],
+      "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external"]
     }
   ]
 }

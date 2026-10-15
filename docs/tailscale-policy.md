@@ -11,9 +11,11 @@ confirmed to carry that tag; the same restrictions apply to every other node
 carrying it. No broad `members -> tagged -> nonroot` or
 `members -> tag:itppeach -> nonroot` server rule remains.
 
-Personal server access is limited to these explicit proposed mappings, based on
-the current Tailscale login/display names and existing Unix account names.
-Confirm them before saving; matching names are not proof of account ownership.
+Personal/project server access is limited to these explicit mappings. The first
+seven are proposed based on current Tailscale login/display names and existing
+Unix account names; confirm them before saving, since matching names are not
+proof of account ownership. The `external` and `lattice` mappings were explicitly
+confirmed by the user on 2026-10-15.
 
 | Tailscale identity | Unix account |
 | --- | --- |
@@ -24,6 +26,14 @@ Confirm them before saving; matching names are not proof of account ownership.
 | `seppanenkaapo@gmail.com` | `kaapo` |
 | `zeno.ca@gmail.com` | `zeno` |
 | `SecretGmG@github` | `cedric` |
+| `kaelingre@gmail.com` (Gregor Kälin) | `external` |
+| `lukas.simon125@gmail.com` (Lukas Simon) | `external` |
+| `45grrj4j8m@privaterelay.appleid.com` (Victor Granados) | `lattice` |
+
+`external` is deliberately shared by Gregor and Lukas; only Victor is assigned
+`lattice`. Neither assignment grants access to the other project account or
+anyone else's personal account. Both project accounts are currently local to
+`itphlies`; this policy does not create them on other servers.
 
 All tailnet members retain shared access to the eleven explicitly named Codex
 accounts: `codex`, `codex-1` through `codex-4`, and `codex-dummy-0` through
@@ -32,8 +42,8 @@ included, so a person using a shared node rather than tailnet membership does
 not lose their existing Codex access. A policy grant never creates an absent
 Unix account; host-local Codex accounts remain unavailable on hosts without them.
 
-No one is granted direct server login as `root`, `mercury`, `external`, `lattice`,
-or any other unassigned account. `lcnbr` retains its existing sudo permissions;
+No one is granted direct server login as `root`, `mercury`, or any other
+unassigned account. `lcnbr` retains its existing sudo permissions;
 this policy does not change Unix privileges, SSH keys, passwords, filesystem
 permissions, or shared workspace access. Shared Codex sessions and credentials
 are still shared by design.
@@ -52,20 +62,13 @@ Tag assignment is tightened from all members to `autogroup:admin`. Tailscale's
 Owner/Admin/Network-admin roles have implicit tag ownership regardless of this
 list. Existing tagged devices and tagged credentials are not revoked.
 
-## Missing mappings: do not guess
+## Additional mappings: do not guess
 
-These visible Tailscale users retain shared Codex access but have no personal
-server account assigned in this draft:
-
-| Person | Tailscale identity | Required information |
-| --- | --- | --- |
-| Gregor Kälin | `kaelingre@gmail.com` | Unix username |
-| Lukas Simon | `lukas.simon125@gmail.com` | Unix username |
-| Victor Granados | `45grrj4j8m@privaterelay.appleid.com` | Unix username |
-
-The owners of `external` and `lattice` also need confirmation. Any other person
-not represented above needs an explicit identity-to-account rule before personal
-server access will work. Local Tailscale status is not a complete tailnet roster.
+All ten human identities observed in local Tailscale status have a personal or
+project-account mapping in this draft. Any other person not represented above
+needs an explicit identity-to-account rule before personal server access will
+work. Local Tailscale status is not a complete tailnet roster. Unknown tailnet
+members retain shared Codex access, but no personal/project account is inferred.
 
 When adding a mapping, add a matching `ssh` accept rule and `sshTests` entry;
 remove only that person's own username from their deny assertions. Do not restore

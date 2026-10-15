@@ -35,12 +35,23 @@ confirmed by the user on 2026-10-15.
 anyone else's personal account. Both project accounts are currently local to
 `itphlies`; this policy does not create them on other servers.
 
-All tailnet members retain shared access to the eleven explicitly named Codex
-accounts: `codex`, `codex-1` through `codex-4`, and `codex-dummy-0` through
-`codex-dummy-5`. The four explicitly named people in the original policy remain
+All tailnet members retain shared access to five explicitly named Codex
+accounts: `codex` and `codex-1` through `codex-4`.
+The four explicitly named people in the original policy remain
 included, so a person using a shared node rather than tailnet membership does
 not lose their existing Codex access. A policy grant never creates an absent
 Unix account; host-local Codex accounts remain unavailable on hosts without them.
+
+The six `codex-dummy-0` through `codex-dummy-5` accounts are **admin-only** on
+tagged shared servers. A separate rule grants them only to the tailnet's Owner
+and Admin roles (`autogroup:owner`, `autogroup:admin`), not ordinary members,
+invited collaborators, or other administrative roles such as Network admin or
+Billing admin. The personal-account rules do not grant dummy access.
+
+This uses Tailscale roles, not Unix sudo membership. Confirm the intended
+administrator's Tailscale role before saving; matching the `lcnbr` Unix account
+does not itself confer access to the dummy accounts. No administrator roles or
+Unix privileges are changed by preparing this policy.
 
 No one is granted direct server login as `root`, `mercury`, or any other
 unassigned account. `lcnbr` retains its existing sudo permissions;
@@ -69,16 +80,24 @@ project-account mapping in this draft. Any other person not represented above
 needs an explicit identity-to-account rule before personal server access will
 work. Local Tailscale status is not a complete tailnet roster. Unknown tailnet
 members retain shared Codex access, but no personal/project account is inferred.
+They do not receive dummy-account access unless assigned an Owner or Admin role.
 
 When adding a mapping, add a matching `ssh` accept rule and `sshTests` entry;
 remove only that person's own username from their deny assertions. Do not restore
 an `autogroup:nonroot` rule for shared servers. `sshTests` are validation
 assertions, not runtime deny rules.
 
+The embedded tests no longer assert general access to dummy accounts. Their
+role-dependent allow/deny behavior is checked locally using synthetic ordinary
+member, Admin, Owner, and other-role fixtures. Fixed per-person dummy deny tests
+would be incorrect without confirming that person's Tailscale role: promoting
+them to Admin should intentionally grant dummy access.
+
 ## Review and manual rollout
 
 1. Confirm the identity mappings, especially `lcnbr@github -> lcnbr`, and resolve
-   any missing personal-account assignments needed before the cutover.
+   any missing personal-account assignments needed before the cutover. Confirm
+   the intended dummy-account administrator has the tailnet Owner or Admin role.
 2. Keep an independently authenticated administrative session open. Save a copy
    of the current tailnet policy for rollback.
 3. Replace the **entire** policy in Tailscale's access-control editor with this
@@ -88,7 +107,9 @@ assertions, not runtime deny rules.
 5. From the administrator's client, test a fresh `tailscale ssh lcnbr@itphlies`
    session. From a collaborator's client, test their own account and a Codex
    account, then verify another person's account is rejected. Repeat for any
-   other shared server. No host rebuild, reboot, or agent restart is required.
+   other shared server. Also verify a non-admin cannot log in as any dummy
+   account and an Owner/Admin can. No host rebuild, reboot, or agent restart is
+   required.
 
 Sources:
 

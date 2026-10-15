@@ -28,7 +28,14 @@
         "codex-1",
         "codex-2",
         "codex-3",
-        "codex-4",
+        "codex-4"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": ["autogroup:owner", "autogroup:admin"],
+      "dst": ["tag:itppeach"],
+      "users": [
         "codex-dummy-0",
         "codex-dummy-1",
         "codex-dummy-2",
@@ -115,7 +122,7 @@
     {
       "src": "benruijl@github",
       "dst": ["tag:itppeach"],
-      "accept": ["ben", "codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
+      "accept": ["ben", "codex", "codex-1", "codex-2", "codex-3", "codex-4"],
       "deny": ["root", "mercury", "lcnbr", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "external", "lattice"]
     },
     {
@@ -151,7 +158,7 @@
     {
       "src": "kaelingre@gmail.com",
       "dst": ["tag:itppeach"],
-      "accept": ["external", "codex", "codex-1", "codex-2", "codex-3", "codex-4", "codex-dummy-0", "codex-dummy-1", "codex-dummy-2", "codex-dummy-3", "codex-dummy-4", "codex-dummy-5"],
+      "accept": ["external", "codex", "codex-1", "codex-2", "codex-3", "codex-4"],
       "deny": ["root", "mercury", "lcnbr", "ben", "vhirschi", "nfink", "kaapo", "zeno", "cedric", "lattice"]
     },
     {

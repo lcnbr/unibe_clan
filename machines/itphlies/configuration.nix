@@ -17,6 +17,7 @@ in {
     ../../modules/zfs-user-management.nix
     ../../modules/codex-context-size.nix
     ../../modules/cargo-build-cache.nix
+    ../../modules/cargo-cache-pruning.nix
   ];
 
   unibe.userListFile = ../../user-lists/itphlies.nix;

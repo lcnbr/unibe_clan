@@ -3,7 +3,8 @@
 Every account's Home Manager flake imports the local `cargo-build-cache.nix`
 companion. This manages only Cargo's user-level `build.build-dir`; it does not
 install or upgrade a compiler, set `CARGO_TARGET_DIR`, change `CARGO_HOME`, edit
-project files, migrate old targets, or start automatic cache deletion.
+project files, or migrate old targets. A separate host-level timer prunes the
+recognized old intermediates described below.
 
 Cargo >= 1.91 places intermediate compiler artifacts in:
 
@@ -29,7 +30,8 @@ and any executables that must survive cache cleanup in the snapshotted project
 tree. A cold first build can temporarily increase storage use while old target
 artifacts and their snapshots remain. Existing snapshot-held blocks are not
 freed by changing future output locations. Cache bytes are outside home quotas;
-there are currently no new cache quotas or automatic expiration rules.
+there are currently no new cache quotas. Daily pruning applies only to the
+recognized cache artifact classes, not every file under the cache mount.
 
 Because it is a child dataset, its usage rolls into the `/common` dataset's
 total. The existing Duc index deliberately does not cross filesystem boundaries,
@@ -89,6 +91,72 @@ checked gammaloop launchers rely on final `target/<profile>/gammaloop` binaries,
 which retain their paths. Temporary-workspace recipes get different cache hashes
 and may reuse fewer intermediates. No arbitrary research-script compatibility
 guarantee is implied by the bounded audit.
+
+## Daily pruning
+
+`cargo-cache-prune.timer` runs daily at 03:30 **Europe/Zurich**, with up to
+15 minutes of fixed randomized delay. It catches up after downtime. The job
+runs at nice 19 and idle I/O priority, with a quarter-core CPU quota, a 512 MiB
+memory limit and a six-hour timeout. It never overlaps another instance of the
+same oneshot service, and a rebuild does not itself restart an active prune.
+
+The cutoff is **48 hours since file modification (mtime)**, not last read:
+the dataset has noatime. Each run considers all configured normal accounts,
+but only the exact `zroot/local/common/build-cache` mount and recognized Cargo
+workspace-hash/profile layouts. It never scans or cleans old project targets,
+home directories, snapshots, or the rest of `/common`.
+
+The initial conservative allowlist is:
+
+- Hashed regular compiler outputs in `deps/`.
+- Entirely old, native package fingerprint units under `.fingerprint/`.
+- Entirely old, finalized incremental sessions with Rust's native marker files.
+
+`build/` outputs (including generated native C/C++ libraries), examples, docs,
+tmp, unknown filenames/layouts and working incremental sessions are retained.
+This policy may therefore leave some old space in a cache; it is not a blanket
+"remove every old directory" operation. Source/VCS markers, unexpected owners,
+special files and symlinked entries are refused. Directory descriptors and
+Linux mount identities prevent traversing symlinks or nested/bind mounts.
+
+The coordinator inspects process executables, working directories, open files
+and mappings globally. Both path and device/inode identities are checked, so
+an executing final binary hard-linked outside the cache is protected too.
+If process inspection is unavailable, cleanup fails closed. It refreshes the
+process snapshot after taking each profile's native Cargo locks. This protects
+existing references and synchronizes Cargo builds; like any process snapshot,
+it cannot atomically exclude an arbitrary non-Cargo process launched later.
+
+Compatibility lock files (`.cargo-build-lock`, `.cargo-lock`, and
+`.cargo-artifact-lock`) are retained permanently. Missing sentinels are created
+as the account owner, never by privileged writes into account data, so both old
+and new Cargo versions synchronize correctly. Exclusive nonblocking `flock`
+locks skip active builds rather than interrupting them. Every unlink is done
+after dropping to the owning UID, with fresh age/identity checks. Profile,
+checkout, crate and lock roots are not removed. Regeneration happens naturally
+on the next Cargo build; the job does not force rebuilds or restart agents.
+
+Inspect the schedule and last result with:
+
+```console
+systemctl list-timers cargo-cache-prune.timer
+sudo journalctl -u cargo-cache-prune.service
+sudo jq . /var/lib/cargo-cache-prune/last-run.json
+```
+
+The private last-run JSON contains counts and safety skip reasons; the journal
+also has per-profile summaries. A processed profile can contain retained or
+skipped entries. Allocated-byte counters describe unlinked file allocations,
+not guaranteed physical pool reclamation (hardlinks and shared blocks matter).
+Dry-run mode does not create compatibility locks or delete cache files.
+
+Deployment verification on 2026-10-15 passed 45 artifact-safety tests and seven
+timer-policy checks. The actual hardened systemd service visited all 26
+accounts successfully. An isolated 72-hour-old test artifact was removed while
+a running executable accessed through a hardlinked alias outside its profile,
+fresh files and unrecognized files were preserved. Only deliberately created
+test artifacts were removed; the temporary fixture trees and test process were
+subsequently cleaned up. Existing real cache files were too recent to prune.
 
 ## Rollout verification
 

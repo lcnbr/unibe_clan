@@ -19,6 +19,7 @@ printf '%s\n' \
 printf '%s\n' '{"fixture":"locked-inputs-USERNAME_PLACEHOLDER"}' > "$test_root/default-standalone-flake.lock"
 printf '%s\n' '{ }: "claude-package-fixture"' > "$test_root/claude-code.nix"
 printf '%s\n' '{"version":"fixture-USERNAME_PLACEHOLDER"}' > "$test_root/claude-code-manifest.json"
+printf '%s\n' '{ ... }: { }' > "$test_root/cargo-build-cache.nix"
 printf '%s\n' private > "$test_root/outside/secret"
 chmod 0600 "$test_root/outside/secret"
 
@@ -117,7 +118,7 @@ assert_empty
 pass 'symlinked home ancestor is refused'
 
 for asset in default-standalone-home.nix default-standalone-flake.nix \
-  default-standalone-flake.lock claude-code.nix claude-code-manifest.json; do
+  default-standalone-flake.lock claude-code.nix claude-code-manifest.json cargo-build-cache.nix; do
   make_home "missing-asset-$asset"
   mv "$test_root/$asset" "$test_root/$asset.unavailable"
   expect_failure prepare_home true
@@ -143,12 +144,12 @@ prepare_home false
 pass 'existing private modes preserved; missing entries created privately as owner'
 
 hm_config="$current_home/.config/home-manager"
-for entry in home.nix flake.nix flake.lock claude-code.nix claude-code-manifest.json .gitignore; do
+for entry in home.nix flake.nix flake.lock claude-code.nix claude-code-manifest.json cargo-build-cache.nix .gitignore; do
   [[ -f "$hm_config/$entry" && ! -L "$hm_config/$entry" ]]
   [[ $(command stat -c %a "$hm_config/$entry") == 644 ]]
   [[ $(command stat -c %u "$hm_config/$entry") == "$test_uid" ]]
 done
-for entry in claude-code.nix claude-code-manifest.json; do
+for entry in claude-code.nix claude-code-manifest.json cargo-build-cache.nix; do
   cmp "$test_root/$entry" "$hm_config/$entry"
 done
 cmp "$test_root/default-standalone-flake.lock" "$hm_config/flake.lock"

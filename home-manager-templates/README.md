@@ -48,6 +48,7 @@ Your `~/.config/home-manager/` directory contains:
 - **`flake.nix`** - Nix flake definition for your setup
 - **`flake.lock`** - Starts with the managed accounts' pinned dependency versions
 - **`claude-code.nix`** and **`claude-code-manifest.json`** - Pinned Claude package definition and binary manifest
+- **`cargo-build-cache.nix`** - Host-local Cargo cache policy (enabled on itphlies)
 - **`.gitignore`** - Ignores build results
 
 ## Codex and Claude
@@ -87,6 +88,16 @@ For an existing setup, merge these changes rather than replacing personal files:
 - Replace `pkgs.codex` in `home.packages` with the injected `codexPackage` and
   `claudePackage`, and accept both arguments in `home.nix`.
 - Review and update your lockfile intentionally before running `nh home switch`.
+
+## Rust build caches on itphlies
+
+On itphlies, the local `cargo-build-cache.nix` companion configures Cargo >=1.91
+to put intermediate outputs in the non-snapshotted
+`/common/build-cache/<account>/{workspace-path-hash}` dataset. Each checkout gets
+its own cache; final binaries remain in `target/`. No compiler is installed or
+upgraded, and project files remain untouched. Other hosts receive a no-op
+companion. See the administrator's `docs/cargo-build-cache.md` for caveats and
+isolated-Cargo-home exceptions. Keep research results out of disposable caches.
 
 ## Shell Integration
 

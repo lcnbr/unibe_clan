@@ -6,6 +6,8 @@
   claudePackage,
   ...
 }: {
+  imports = [ ./cargo-build-cache.nix ];
+
   # Home Manager needs a bit of information about you and the paths it should
   # manage.
   home.username = "USERNAME_PLACEHOLDER";

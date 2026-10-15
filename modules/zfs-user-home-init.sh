@@ -50,7 +50,8 @@ zfs_user_home_templates_available() {
     "$template_directory/default-standalone-flake.nix" \
     "$template_directory/default-standalone-flake.lock" \
     "$template_directory/claude-code.nix" \
-    "$template_directory/claude-code-manifest.json"; do
+    "$template_directory/claude-code-manifest.json" \
+    "$template_directory/cargo-build-cache.nix"; do
     if [[ ! -f "$asset" || ! -r "$asset" ]]; then
       echo "Home Manager starter asset unavailable; leaving home unchanged: $asset" >&2
       return 1
@@ -124,6 +125,8 @@ zfs_user_seed_standalone_home() (
     "$template_directory/claude-code.nix" || return 1
   zfs_user_create_file "$hm_config/claude-code-manifest.json" cat \
     "$template_directory/claude-code-manifest.json" || return 1
+  zfs_user_create_file "$hm_config/cargo-build-cache.nix" cat \
+    "$template_directory/cargo-build-cache.nix" || return 1
   zfs_user_create_file "$hm_config/.gitignore" printf '%s\n' result 'result-*' || return 1
   zfs_user_create_file "$hm_config/home.nix" "${ZFS_USER_SED_BIN:-sed}" \
     "s/USERNAME_PLACEHOLDER/$username/g" "$template"

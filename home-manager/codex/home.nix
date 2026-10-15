@@ -10,6 +10,7 @@
   sharedUsersSource = pkgs.writeText "codex-users.nix" (builtins.readFile ./users.nix);
   claudePackageSource = pkgs.writeText "claude-code.nix" (builtins.readFile ./claude-code.nix);
   claudeManifestSource = pkgs.writeText "claude-code-manifest.json" (builtins.readFile ./claude-code-manifest.json);
+  cargoBuildCacheSource = pkgs.writeText "cargo-build-cache.nix" (builtins.readFile ./cargo-build-cache.nix);
   configureClaudeRemoteControlSource = pkgs.writeText "configure-claude-remote-control.sh" (builtins.readFile ./configure-claude-remote-control.sh);
   configureClaudeRemoteControl = pkgs.writeShellApplication {
     name = "configure-claude-remote-control";
@@ -79,6 +80,10 @@
   '';
   managedHomeManagerFiles = [
     {
+      source = cargoBuildCacheSource;
+      target = "cargo-build-cache.nix";
+    }
+    {
       source = sharedHomeSource;
       target = "home.nix";
     }
@@ -109,6 +114,8 @@
   ];
   allowedUsernames = import ./users.nix;
 in {
+  imports = [ ./cargo-build-cache.nix ];
+
   assertions = [
     {
       assertion = builtins.elem codexUsername allowedUsernames;
@@ -144,10 +151,10 @@ in {
   # Home Manager normally links managed files back into the Nix store. A flake
   # cannot follow those out-of-tree links during pure evaluation, so install
   # regular files atomically instead. The identity-neutral home.nix is
-  # byte-identical for every account. These per-user files remain a recovery
-  # copy; ordinary `nh home switch` uses the editable shared flake under
-  # /common/nix/clan. The pinned codex-nix input supplies the same Codex
-  # derivation to the host deployment and standalone flake.
+  # byte-identical for every account. Ordinary `nh home switch` uses these
+  # deployed local files, retaining this policy without reading another dirty
+  # shared worktree. Host deployments still update every account centrally.
+  # Both entrypoints use the same pinned Codex derivation.
   home.activation.installUnifiedCodexHome = lib.hm.dag.entryAfter ["linkGeneration"] ''
     targetDir=${lib.escapeShellArg "${config.xdg.configHome}/home-manager"}
     backupSuffix=.before-codex-unification
@@ -228,9 +235,9 @@ in {
 
     nh = {
       enable = true;
-      # The explicit path: URI prevents Nix from treating the enclosing shared
-      # checkout as a Git flake, whose metadata is intentionally owner-only.
-      homeFlake = "path:/common/nix/clan/home-manager/codex";
+      # Use the self-contained deployed flake, not an unrelated/older shared
+      # worktree. The explicit path URI also avoids enclosing Git metadata.
+      homeFlake = "path:${config.xdg.configHome}/home-manager";
     };
 
     jujutsu.enable = true;
@@ -243,7 +250,7 @@ in {
       functions.fish_greeting.body = ''
         echo "🔬 ITP@unibe $(hostname) | Welcome $(whoami)!"
         echo ""
-        echo "📝 Shared config: /common/nix/clan/home-manager/codex/home.nix"
+        echo "📝 Deployed home config: ~/.config/home-manager/home.nix"
         echo "🚀 Update: nh home switch"
         echo "🔍 Find packages: nh search <name>"
         echo ""

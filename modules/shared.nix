@@ -63,6 +63,7 @@
   environment.etc."home-manager-templates/default-standalone-flake.lock".source = ../home-manager/codex/flake.lock;
   environment.etc."home-manager-templates/claude-code.nix".source = ../home-manager/codex/claude-code.nix;
   environment.etc."home-manager-templates/claude-code-manifest.json".source = ../home-manager/codex/claude-code-manifest.json;
+  environment.etc."home-manager-templates/cargo-build-cache.nix".source = ../home-manager-templates/cargo-build-cache.nix;
   environment.etc."home-manager-templates/README.md".source = ../home-manager-templates/README.md;
   environment.etc."home-manager-templates/greeting.txt".source = ../home-manager-templates/greeting.txt;
 

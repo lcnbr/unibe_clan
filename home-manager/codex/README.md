@@ -8,9 +8,11 @@ in the `users` group can edit:
 /common/nix/clan/home-manager/codex/home.nix
 ```
 
-`nh home switch` automatically selects the caller's entry from the shared
-flake and updates that account. A Clan/NixOS deployment applies the same source
-to all managed accounts. The `.codex` authentication directory is intentionally
+`nh home switch` uses the caller's self-contained deployed flake in
+`~/.config/home-manager/` and updates that account. A Clan/NixOS deployment
+refreshes these copies and applies the same source to all managed accounts.
+This avoids silently reading an older or dirty shared worktree. The `.codex`
+authentication directory is intentionally
 outside Home Manager and is never copied into the repository.
 
 ## Updating Codex

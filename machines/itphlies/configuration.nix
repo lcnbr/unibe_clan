@@ -16,6 +16,7 @@ in {
     ../../modules/shared.nix
     ../../modules/zfs-user-management.nix
     ../../modules/codex-context-size.nix
+    ../../modules/cargo-build-cache.nix
   ];
 
   unibe.userListFile = ../../user-lists/itphlies.nix;
@@ -51,6 +52,10 @@ in {
   # never write files into the parent /home dataset and hide them on mount.
   system.activationScripts.setupUserHomes.text = lib.mkForce "";
 
+  # The starter companion is intentionally a no-op on other hosts.
+  environment.etc."home-manager-templates/cargo-build-cache.nix".source =
+    lib.mkForce ../../home-manager/codex/cargo-build-cache.nix;
+
   # These account workers intentionally share one centrally managed Home
   # Manager module. Their usernames and home paths are the only per-user
   # values; the installed package set and Codex build are identical.
@@ -70,8 +75,8 @@ in {
     lib.genAttrs (
       map (userName: "home-manager-${utils.escapeSystemdPath userName}") codexUserNames
     ) (_: {
-      after = ["zfs-user-datasets.service"];
-      requires = ["zfs-user-datasets.service"];
+      after = ["zfs-user-datasets.service" "cargo-build-cache.service"];
+      requires = ["zfs-user-datasets.service" "cargo-build-cache.service"];
     })
     // {
       # A lingering user manager may start before the imperative home mounts.

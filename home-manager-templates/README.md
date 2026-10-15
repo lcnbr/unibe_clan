@@ -4,7 +4,8 @@ Welcome to your personal user environment management system! This setup automati
 
 ## How It Works
 
-When you first log in, the system automatically:
+When an account's home is initialized, the system automatically:
+
 1. **Creates your Home Manager configuration** in `~/.config/home-manager/`
 2. **Shows you a greeting** with next steps (only when config exists but isn't activated)
 3. **Provides both Fish and Bash shells** with custom greeting integration
@@ -45,7 +46,47 @@ That's it! Changes apply immediately without system rebuilds or sudo.
 Your `~/.config/home-manager/` directory contains:
 - **`home.nix`** - Your personal configuration (generated from template)
 - **`flake.nix`** - Nix flake definition for your setup
+- **`flake.lock`** - Starts with the managed accounts' pinned dependency versions
+- **`claude-code.nix`** and **`claude-code-manifest.json`** - Pinned Claude package definition and binary manifest
 - **`.gitignore`** - Ignores build results
+
+## Codex and Claude
+
+The starter `home.nix` installs both `codexPackage` and `claudePackage`, supplied
+by its companion flake. Codex comes from the locked `codex-nix` input, not the
+unrelated `pkgs.codex` package. Claude uses the same package definition and
+checksum-pinned official binary manifest as the managed Codex accounts. The
+initial `flake.lock` is copied from those accounts' standalone flake, so new
+setups start with matching dependency versions rather than resolving the latest
+versions at first activation. Only the `claude-code` unfree package is allowed.
+
+After activating Home Manager, check both CLIs:
+
+```bash
+codex --version
+claude --version
+```
+
+Each person signs in independently. The starter does not copy credentials,
+enable Claude Remote Control, accept workspace trust, configure agent sessions,
+or start background services.
+
+These defaults apply only when seeding a missing starter configuration. Existing
+`home.nix`, flake, lockfile, package files, symlinks, and private permissions are
+preserved; an administrator deployment does not retrofit personal configs.
+Standalone copies do not silently follow future host updates. Users control
+their own flake lock updates, and the separate Claude manifest remains pinned
+until deliberately updated.
+
+For an existing setup, merge these changes rather than replacing personal files:
+
+- Add the `codex-nix` input and `extraSpecialArgs` wiring from
+  `/etc/home-manager-templates/default-standalone-flake.nix` to your `flake.nix`.
+- Copy the Claude package definition and manifest into your config directory
+  only if you do not already have customized versions.
+- Replace `pkgs.codex` in `home.packages` with the injected `codexPackage` and
+  `claudePackage`, and accept both arguments in `home.nix`.
+- Review and update your lockfile intentionally before running `nh home switch`.
 
 ## Shell Integration
 

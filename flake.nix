@@ -163,6 +163,11 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             codex-cli = inputs.codex-nix.packages.${system}.default;
+            home-manager-starter = import ./home-manager-templates/tests/default-home-test.nix {
+              inherit pkgs;
+              home-manager = inputs.home-manager;
+              codexPackage = inputs.codex-nix.packages.${system}.default;
+            };
           }
         );
 

@@ -2,6 +2,8 @@
   config,
   pkgs,
   lib,
+  codexPackage,
+  claudePackage,
   ...
 }: {
   # Home Manager needs a bit of information about you and the paths it should
@@ -17,12 +19,13 @@
   # Let Home Manager install and manage itself.
   programs.home-manager.enable = true;
 
-  home.packages = with pkgs; [
+  # The companion flake supplies the same pinned agent packages used by the
+  # managed accounts, rather than whichever Codex/Claude nixpkgs provides.
+  home.packages = (with pkgs; [
     uv
     zellij
     vim
     devenv
-    codex
     helix
     htop
     tree
@@ -33,7 +36,7 @@
     nixfmt-rfc-style
     nil
     nixd
-  ];
+  ]) ++ [codexPackage claudePackage];
 
   # Basic program configurations
   programs = {

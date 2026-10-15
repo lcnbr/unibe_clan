@@ -1,5 +1,5 @@
-# Shared by the ZFS service and its synthetic regression tests. Do not source
-# anything from a user's home while running as root.
+# Shared by the home initialization services and synthetic regression tests.
+# Do not source anything from a user's home while running as root.
 
 zfs_user_home_is_mounted() {
   local user_home=$1 expected_dataset=$2 mount_info mount_target mount_type mount_source extra
@@ -36,22 +36,26 @@ zfs_user_owned_directory() {
 }
 
 zfs_user_home_flake() {
-  local username=$1
-  printf '{\n  description = "Home Manager configuration for %s";\n' "$username"
-  printf '%s\n' \
-    '  inputs = {' \
-    '    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";' \
-    '    home-manager.url = "github:nix-community/home-manager";' \
-    '    home-manager.inputs.nixpkgs.follows = "nixpkgs";' \
-    '  };' \
-    '  outputs = { nixpkgs, home-manager, ... }: {'
-  printf '    homeConfigurations."%s" = home-manager.lib.homeManagerConfiguration {\n' "$username"
-  printf '%s\n' \
-    '      pkgs = nixpkgs.legacyPackages.x86_64-linux;' \
-    '      modules = [ ./home.nix ];' \
-    '    };' \
-    '  };' \
-    '}'
+  local username=$1 template=$2
+  "${ZFS_USER_SED_BIN:-sed}" "s/USERNAME_PLACEHOLDER/$username/g" "$template"
+}
+
+zfs_user_home_templates_available() {
+  local template=$1 template_directory asset
+  template_directory=$(dirname -- "$template")
+  # Validate the complete immutable starter before creating anything in a
+  # home. In particular, home.nix must not be installed without its package
+  # arguments, locked inputs, and Claude package definition.
+  for asset in "$template" \
+    "$template_directory/default-standalone-flake.nix" \
+    "$template_directory/default-standalone-flake.lock" \
+    "$template_directory/claude-code.nix" \
+    "$template_directory/claude-code-manifest.json"; do
+    if [[ ! -f "$asset" || ! -r "$asset" ]]; then
+      echo "Home Manager starter asset unavailable; leaving home unchanged: $asset" >&2
+      return 1
+    fi
+  done
 }
 
 zfs_user_create_file() (
@@ -68,38 +72,67 @@ zfs_user_create_file() (
   chmod 0644 -- "$destination"
 )
 
-zfs_user_seed_home() (
-  local username=$1 user_home=$2 expected_dataset=$3 template=$4 owner_uid
+zfs_user_seed_standalone_home() (
+  local username=$1 user_home=$2 template=$3 owner_uid
   owner_uid=$(id -u "$username") || return 1
   if [[ $(id -u) != "$owner_uid" ]]; then
     echo "Home initialization must run as its owner: $username" >&2
     return 1
   fi
-  zfs_user_home_is_mounted "$user_home" "$expected_dataset" || return 1
+  if [[ -L "$user_home" || ! -d "$user_home" ]] ||
+    [[ $(readlink -f -- "$user_home") != "$user_home" ]]; then
+    echo "Refusing non-directory or symlinked home: $user_home" >&2
+    return 1
+  fi
   if [[ $(stat -c %u -- "$user_home") != "$owner_uid" ]]; then
     echo "Refusing foreign-owned home: $user_home" >&2
     return 1
   fi
+
+  local hm_config="$user_home/.config/home-manager"
+  if [[ ! -L "$user_home/.config" && -d "$user_home/.config" &&
+    $(stat -c %u -- "$user_home/.config") == "$owner_uid" &&
+    ! -L "$hm_config" && -d "$hm_config" &&
+    $(stat -c %u -- "$hm_config") == "$owner_uid" &&
+    ( -e "$hm_config/home.nix" || -L "$hm_config/home.nix" ) ]]; then
+    # Existing personal configurations do not need starter assets and must
+    # never be retrofitted just because another system deployment runs.
+    return 0
+  fi
+
+  zfs_user_home_templates_available "$template" || return 1
 
   umask 0077
   local relative
   for relative in .config .local .local/share .cache; do
     zfs_user_owned_directory "$user_home/$relative" "$owner_uid" || return 1
   done
-  local hm_config="$user_home/.config/home-manager"
   zfs_user_owned_directory "$hm_config" "$owner_uid" || return 1
   if [[ -e "$hm_config/home.nix" || -L "$hm_config/home.nix" ]]; then
     # This includes existing user-selected Home Manager symlinks.
     return 0
   fi
-  if [[ ! -r "$template" ]]; then
-    echo "Home Manager template unavailable; leaving preferences alone: $template" >&2
-    return 0
-  fi
+  local template_directory
+  template_directory=$(dirname -- "$template")
+  # Install package companions first and home.nix last. Existing entries,
+  # including user-selected symlinks, remain untouched throughout.
+  zfs_user_create_file "$hm_config/flake.nix" zfs_user_home_flake \
+    "$username" "$template_directory/default-standalone-flake.nix" || return 1
+  zfs_user_create_file "$hm_config/flake.lock" cat \
+    "$template_directory/default-standalone-flake.lock" || return 1
+  zfs_user_create_file "$hm_config/claude-code.nix" cat \
+    "$template_directory/claude-code.nix" || return 1
+  zfs_user_create_file "$hm_config/claude-code-manifest.json" cat \
+    "$template_directory/claude-code-manifest.json" || return 1
+  zfs_user_create_file "$hm_config/.gitignore" printf '%s\n' result 'result-*' || return 1
   zfs_user_create_file "$hm_config/home.nix" "${ZFS_USER_SED_BIN:-sed}" \
-    "s/USERNAME_PLACEHOLDER/$username/g" "$template" || return 1
-  zfs_user_create_file "$hm_config/flake.nix" zfs_user_home_flake "$username" || return 1
-  zfs_user_create_file "$hm_config/.gitignore" printf '%s\n' result 'result-*'
+    "s/USERNAME_PLACEHOLDER/$username/g" "$template"
+)
+
+zfs_user_seed_home() (
+  local username=$1 user_home=$2 expected_dataset=$3 template=$4
+  zfs_user_home_is_mounted "$user_home" "$expected_dataset" || return 1
+  zfs_user_seed_standalone_home "$username" "$user_home" "$template"
 )
 
 zfs_user_prepare_home() {
@@ -107,6 +140,7 @@ zfs_user_prepare_home() {
   zfs_user_home_is_mounted "$user_home" "$expected_dataset" || return 1
   owner_uid=$(id -u "$username") || return 1
   if [[ "$dataset_created" == true ]]; then
+    zfs_user_home_templates_available "$template" || return 1
     chown "$owner_uid:users" -- "$user_home" || return 1
     chmod 0755 -- "$user_home" || return 1
   elif [[ $(stat -c %u -- "$user_home") != "$owner_uid" ]]; then
@@ -123,4 +157,7 @@ zfs_user_prepare_home() {
 if [[ ${1:-} == --seed ]]; then
   shift
   zfs_user_seed_home "$@" || exit 1
+elif [[ ${1:-} == --seed-standalone ]]; then
+  shift
+  zfs_user_seed_standalone_home "$@" || exit 1
 fi

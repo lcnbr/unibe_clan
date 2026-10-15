@@ -57,6 +57,12 @@
 
   # Make Home Manager templates available to users
   environment.etc."home-manager-templates/default-standalone-home.nix".source = ../home-manager-templates/default-standalone-home.nix;
+  environment.etc."home-manager-templates/default-standalone-flake.nix".source = ../home-manager-templates/default-standalone-flake.nix;
+  # Seed the same dependency lock and official Claude binary pin as the managed
+  # accounts. User-owned copies remain editable; existing configs are untouched.
+  environment.etc."home-manager-templates/default-standalone-flake.lock".source = ../home-manager/codex/flake.lock;
+  environment.etc."home-manager-templates/claude-code.nix".source = ../home-manager/codex/claude-code.nix;
+  environment.etc."home-manager-templates/claude-code-manifest.json".source = ../home-manager/codex/claude-code-manifest.json;
   environment.etc."home-manager-templates/README.md".source = ../home-manager-templates/README.md;
   environment.etc."home-manager-templates/greeting.txt".source = ../home-manager-templates/greeting.txt;
 

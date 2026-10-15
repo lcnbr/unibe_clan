@@ -11,11 +11,11 @@ confirmed to carry that tag; the same restrictions apply to every other node
 carrying it. No broad `members -> tagged -> nonroot` or
 `members -> tag:itppeach -> nonroot` server rule remains.
 
-Personal/project server access is limited to these explicit mappings. The first
-seven are proposed based on current Tailscale login/display names and existing
-Unix account names; confirm them before saving, since matching names are not
-proof of account ownership. The `external` and `lattice` mappings were explicitly
-confirmed by the user on 2026-10-15.
+Personal/project server access is limited to these explicit mappings. The user
+explicitly confirmed `lcnbr@github -> lcnbr` and the `external` and `lattice`
+mappings on 2026-10-15. The other six personal-account mappings are proposed
+based on current Tailscale login/display names and existing Unix account names;
+confirm them before saving, since matching names are not proof of ownership.
 
 | Tailscale identity | Unix account |
 | --- | --- |
@@ -95,9 +95,10 @@ them to Admin should intentionally grant dummy access.
 
 ## Review and manual rollout
 
-1. Confirm the identity mappings, especially `lcnbr@github -> lcnbr`, and resolve
-   any missing personal-account assignments needed before the cutover. Confirm
-   the intended dummy-account administrator has the tailnet Owner or Admin role.
+1. Review the remaining proposed identity mappings and resolve any missing
+   personal-account assignments needed before the cutover. The administrator's
+   login mapping `lcnbr@github -> lcnbr` is confirmed; separately confirm the
+   intended dummy-account administrator has the tailnet Owner or Admin role.
 2. Keep an independently authenticated administrative session open. Save a copy
    of the current tailnet policy for rollback.
 3. Replace the **entire** policy in Tailscale's access-control editor with this

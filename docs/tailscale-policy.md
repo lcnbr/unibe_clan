@@ -16,10 +16,14 @@ bdc75e612993dda7e928e0146241f42fb011a15496d7f6341483e87be5299762
 ```
 
 All original ACLs, SSH rules, node attributes, tag owners, and SSH assertions
-are preserved. The only runtime addition is
-`aellerthomsen@gmail.com -> anders`; existing SSH tests also deny `anders`,
-and a new Anders test accepts `anders` and denies other non-dummy accounts.
-Dummies remain role-dependent, rather than adding a fixed Anders dummy denial.
+are preserved. The runtime additions are the explicitly authorized `anders`
+grants for `aellerthomsen@gmail.com`, `lcnbr@github` (Lucien), and
+`valentin.hirschi@gmail.com` (Valentin). The original personal-account rules
+remain unchanged; the dedicated `anders` rule lists those three identities.
+Lucien and Valentin's existing SSH tests now accept `anders`; all other
+existing named-member tests deny it. A new Anders test accepts only `anders`
+and denies other non-dummy accounts. Dummies remain role-dependent, rather
+than adding a fixed Anders dummy denial.
 
 This file is tailnet-wide, not a host's NixOS SSH configuration. The shared
 server rules target `tag:itppeach`, which itphlies currently carries; they apply
@@ -46,9 +50,9 @@ have not been reduced to an older own-account-only draft.
 
 | Tailscale identity | Personal/project Unix accounts |
 | --- | --- |
-| `lcnbr@github` | `lcnbr`, `ben`, `vhirschi`, `external` |
+| `lcnbr@github` | `lcnbr`, `ben`, `vhirschi`, `external`, `anders` |
 | `benruijl@github` | `ben`, `vhirschi`, `lcnbr` |
-| `valentin.hirschi@gmail.com` | `vhirschi`, `external`, `ben`, `lcnbr`, `lattice` |
+| `valentin.hirschi@gmail.com` | `vhirschi`, `external`, `ben`, `lcnbr`, `lattice`, `anders` |
 | `n.fink@bluewin.ch` | `nfink` |
 | `seppanenkaapo@gmail.com` | `kaapo` |
 | `zeno.ca@gmail.com` | `zeno` |
@@ -63,6 +67,10 @@ have not been reduced to an older own-account-only draft.
 `autogroup:owner` / `autogroup:admin` rule, not ordinary member, Network admin,
 or Billing admin roles. These are Tailscale roles, not Unix sudo groups.
 Anders is not added to the shared Codex allowlist or given Unix sudo access.
+Only the three identities listed above can use `anders`; an administrative
+role alone does not grant access to that account. Connecting as `anders`
+allows Lucien and Valentin to act with that account's permissions and access
+its files, including any credentials stored there.
 
 The unrestricted network ACL and both Funnel node-attribute entries are
 unchanged. These SSH rules restrict Tailscale SSH, not ordinary OpenSSH keys,
@@ -93,6 +101,8 @@ in the Nix sandbox. It verifies:
 - Granted usernames against the itphlies account list.
 - Every embedded SSH assertion, using synthetic ordinary-member identities.
 - Anders's own-account-only grant and denials for other configured accounts.
+- Required `anders` access for Anders, Lucien, and Valentin, with all other
+  identities and role-based Anders grants rejected.
 - The seven-person shared Codex allowlist and admin/owner-only dummy access.
 
 This is deliberately a limited repository-specific model, not Tailscale's
@@ -127,12 +137,15 @@ To apply a reviewed change manually:
    Tailscale's validation and all `sshTests` before saving. The authoritative
    validator may require that Anders's identity has joined the tailnet first.
 5. From Anders's client, test `tailscale ssh anders@itphlies`; verify a different
-   personal account is denied. Check existing allowed human and shared Codex
-   logins and admin/non-admin dummy access from the appropriate identities.
+   personal account is denied. Verify Lucien and Valentin can also connect as
+   `anders`, while another ordinary member cannot. Check existing allowed
+   human and shared Codex logins and admin/non-admin dummy access from the
+   appropriate identities.
 
 Saving the policy changes live access. No host rebuild, reboot, or agent
 restart is required. Anders's local account and profile are already deployed;
-his new Tailscale SSH grant remains pending until an administrator saves it.
+the three new Tailscale SSH grants remain pending until an administrator saves
+them.
 
 If API/GitOps deployment is added later, use a separately approved, scoped
 policy-management credential stored via Clan secrets or the CI secret store,

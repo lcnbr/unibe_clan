@@ -186,7 +186,9 @@
     {
       "action": "accept",
       "src": [
-        "aellerthomsen@gmail.com"
+        "aellerthomsen@gmail.com",
+        "lcnbr@github",
+        "valentin.hirschi@gmail.com"
       ],
       "dst": [
         "tag:itppeach"
@@ -234,7 +236,8 @@
         "codex-4",
         "ben",
         "vhirschi",
-        "external"
+        "external",
+        "anders"
       ],
       "deny": [
         "root",
@@ -243,8 +246,7 @@
         "kaapo",
         "zeno",
         "cedric",
-        "lattice",
-        "anders"
+        "lattice"
       ]
     },
     {
@@ -289,7 +291,8 @@
         "codex-2",
         "codex-3",
         "codex-4",
-        "lattice"
+        "lattice",
+        "anders"
       ],
       "deny": [
         "root",
@@ -297,8 +300,7 @@
         "nfink",
         "kaapo",
         "zeno",
-        "cedric",
-        "anders"
+        "cedric"
       ]
     },
     {

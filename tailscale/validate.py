@@ -17,6 +17,7 @@ import sys
 
 TAG = "tag:itppeach"
 ANDERS = "aellerthomsen@gmail.com"
+ANDERS_IDENTITIES = {ANDERS, "lcnbr@github", "valentin.hirschi@gmail.com"}
 SHARED_USERS = {"codex", *(f"codex-{i}" for i in range(1, 5))}
 DUMMY_USERS = {f"codex-dummy-{i}" for i in range(6)}
 SHARED_IDENTITIES = {
@@ -176,7 +177,8 @@ def validate(policy, configured_users=None):
         if users & SHARED_USERS:
             require(sources <= SHARED_IDENTITIES, f"{where}: shared Codex identity outside allowlist")
         if "anders" in users:
-            require(sources == {ANDERS}, f"{where}: anders is reserved for {ANDERS}")
+            require(sources <= ANDERS_IDENTITIES,
+                    f"{where}: anders is restricted to its three authorized identities")
         if ANDERS in sources:
             require(users == {"anders"}, f"{where}: Anders may only use anders")
         if sources & ADMIN_ROLES:
@@ -220,6 +222,8 @@ def validate(policy, configured_users=None):
         require(actual == expected, f"synthetic {role} role has incorrect dummy access")
     for source in SHARED_IDENTITIES:
         require(SHARED_USERS <= allowed_users(policy, source), f"missing shared Codex grant for {source}")
+    for source in ANDERS_IDENTITIES:
+        require("anders" in allowed_users(policy, source), f"missing anders grant for {source}")
 
     return {"ssh_rules": len(policy["ssh"]), "ssh_tests": len(policy["sshTests"])}
 

@@ -170,12 +170,53 @@ class PolicyTests(unittest.TestCase):
         self.invalid("accepted users are not granted")
 
     def test_other_identity_cannot_get_anders(self):
-        self.tagged("lcnbr@github", ["anders"])
-        self.invalid("anders is reserved")
+        self.tagged("benruijl@github", ["anders"])
+        self.invalid("anders is restricted")
 
     def test_admin_role_cannot_get_anders(self):
         self.tagged("autogroup:admin", ["anders"])
-        self.invalid("anders is reserved")
+        self.invalid("anders is restricted")
+
+    def test_owner_role_cannot_get_anders(self):
+        self.tagged("autogroup:owner", ["anders"])
+        self.invalid("anders is restricted")
+
+    def test_anders_has_own_account_grant(self):
+        self.assertEqual(validator.allowed_users(self.policy, validator.ANDERS), {"anders"})
+        validator.validate(self.policy)
+
+    def test_lucien_has_anders_grant(self):
+        self.assertIn("anders", validator.allowed_users(self.policy, "lcnbr@github"))
+        validator.validate(self.policy)
+
+    def test_valentin_has_anders_grant(self):
+        self.assertIn("anders", validator.allowed_users(self.policy, "valentin.hirschi@gmail.com"))
+        validator.validate(self.policy)
+
+    def remove_anders_grant_and_adjust_fixture(self, source):
+        # Regression fixtures alone must not let an edited fixture silently
+        # revoke one of the three explicitly required Anders grants.
+        self.policy["ssh"] = [
+            {**rule, "src": [item for item in rule["src"] if item != source]}
+            if "anders" in rule["users"] else rule
+            for rule in self.policy["ssh"]
+        ]
+        self.policy["ssh"] = [rule for rule in self.policy["ssh"] if rule["src"]]
+        fixture = next(item for item in self.policy["sshTests"] if item["src"] == source)
+        fixture["accept"].remove("anders")
+        fixture.setdefault("deny", []).append("anders")
+
+    def test_anders_grant_removal_not_hidden_by_fixture_change(self):
+        self.remove_anders_grant_and_adjust_fixture(validator.ANDERS)
+        self.invalid()
+
+    def test_lucien_anders_grant_removal_not_hidden_by_fixture_change(self):
+        self.remove_anders_grant_and_adjust_fixture("lcnbr@github")
+        self.invalid("missing anders grant")
+
+    def test_valentin_anders_grant_removal_not_hidden_by_fixture_change(self):
+        self.remove_anders_grant_and_adjust_fixture("valentin.hirschi@gmail.com")
+        self.invalid("missing anders grant")
 
     def test_anders_cannot_get_other_account(self):
         self.tagged(validator.ANDERS, ["external"])
@@ -204,7 +245,7 @@ class PolicyTests(unittest.TestCase):
         self.invalid("missing sources")
 
     def test_incomplete_fixture(self):
-        self.policy["sshTests"][0]["deny"].remove("anders")
+        self.policy["sshTests"][0]["deny"].remove("lattice")
         self.invalid("incomplete account coverage")
 
     def test_fixture_accept_deny_overlap(self):

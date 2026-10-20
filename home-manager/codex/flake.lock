@@ -8,11 +8,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1791586961,
-        "narHash": "sha256-exoXzNKWQWnmiMaquk4vU8WendzAsaw2uF3eg4q+Jpo=",
+        "lastModified": 1792109459,
+        "narHash": "sha256-/VjClu6soRDUKEomnM4ZhtKNBnDOr6ezM73qlVZ24EI=",
         "owner": "SecBear",
         "repo": "codex-nix",
-        "rev": "d25b4b8d05246dc21961e0678cf6699c61ba782c",
+        "rev": "d339d1c82a634d2f4bece793e7f1b6b4c27d0bfc",
         "type": "github"
       },
       "original": {

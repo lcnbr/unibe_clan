@@ -125,6 +125,11 @@ workspace. Other existing Claude and Codex processes are not managed by this
 service. Because `/common` is shared and group-writable, these checks are not
 a strong isolation boundary against malicious co-users.
 
+CLI upgrades keep an already-active Remote Control service running
+(`X-SwitchMethod=keep-old`) so activation does not interrupt remote sessions.
+New CLI invocations use the updated package immediately. Restart the service
+explicitly when its existing sessions can be interrupted to update that daemon.
+
 Before its first start, sign in as `codex` and explicitly trust the directory:
 
 ```console

@@ -207,6 +207,9 @@ in {
       ConditionPathIsMountPoint = [config.home.homeDirectory "/common"];
       StartLimitIntervalSec = 300;
       StartLimitBurst = 3;
+      # CLI upgrades must not terminate active remote sessions. A deliberate
+      # service restart picks up the newly installed binary when convenient.
+      "X-SwitchMethod" = "keep-old";
     };
     Service = {
       Type = "simple";

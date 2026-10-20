@@ -24,6 +24,10 @@ update-peach:
 update-phlies:
   just update itphlies
 
+# Offline validation only; this never uploads or applies the tailnet policy.
+check-tailscale-policy:
+  nix run path:.#tailscale-policy-check
+
 update-codex:
   #!/usr/bin/env bash
   set -euo pipefail

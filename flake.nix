@@ -139,7 +139,9 @@
         system,
         ...
       }: {
-        packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+        packages = {
+          tailscale-policy-check = import ./tailscale/package.nix { inherit pkgs; };
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           {
             codex-usage-dashboard =
               pkgs.callPackage ./packages/codex-usage-dashboard/package.nix {};
@@ -149,7 +151,9 @@
           }
         );
 
-        checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+        checks = {
+          tailscale-policy = (import ./tailscale/package.nix { inherit pkgs; }).tests.policy;
+        } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           {
             codex-usage-dashboard =
               pkgs.callPackage ./packages/codex-usage-dashboard/package.nix {};

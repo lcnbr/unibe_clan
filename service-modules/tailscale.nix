@@ -1,3 +1,5 @@
+# Global access policy: ../tailscale/policy.json (validated by the flake check).
+# Applying that tailnet-wide policy is manual, never part of peer activation.
 {
   _class = "clan.service";
   manifest.name = "tailscale";

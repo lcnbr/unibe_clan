@@ -1,120 +1,145 @@
-# Restricted shared-server Tailscale SSH policy (draft)
+# Canonical tailnet policy
 
-`tailscale-policy.json` is a complete replacement for the policy supplied in
-chat on 2026-10-15. It is plain JSON, which the Tailscale HuJSON editor accepts.
-It is documentation only: nothing imports, uploads, or activates this file.
+`../tailscale/policy.json` is the only authoritative tailnet policy in this
+repository. It replaces the older `docs/tailscale-policy.json` draft. It is
+strict JSON, accepted by Tailscale's HuJSON policy editor. Keep this repository
+private: the policy contains users' email addresses and access relationships.
 
-## Scope and access
+## Provenance and scope
 
-The shared-server rules target `tag:itppeach`. The running `itphlies` node was
-confirmed to carry that tag; the same restrictions apply to every other node
-carrying it. No broad `members -> tagged -> nonroot` or
-`members -> tag:itppeach -> nonroot` server rule remains.
+The baseline is the complete JSON supplied by the administrator on
+2026-10-20, including the other agent's access changes. The source attachment
+before import had SHA-256:
 
-Personal/project server access is limited to these explicit mappings. The user
-explicitly confirmed `lcnbr@github -> lcnbr` and the `external` and `lattice`
-mappings on 2026-10-15. The other six personal-account mappings are proposed
-based on current Tailscale login/display names and existing Unix account names;
-confirm them before saving, since matching names are not proof of ownership.
+```text
+bdc75e612993dda7e928e0146241f42fb011a15496d7f6341483e87be5299762
+```
 
-| Tailscale identity | Unix account |
+All original ACLs, SSH rules, node attributes, tag owners, and SSH assertions
+are preserved. The only runtime addition is
+`aellerthomsen@gmail.com -> anders`; existing SSH tests also deny `anders`,
+and a new Anders test accepts `anders` and denies other non-dummy accounts.
+Dummies remain role-dependent, rather than adding a fixed Anders dummy denial.
+
+This file is tailnet-wide, not a host's NixOS SSH configuration. The shared
+server rules target `tag:itppeach`, which itphlies currently carries; they apply
+to every device carrying that tag. A policy grant never creates a Unix account.
+Anders exists on itphlies only. `autogroup:self` remains unchanged for people's
+own untagged devices; it does not grant root access to tagged shared servers.
+
+## Preserved access
+
+Shared `codex` and `codex-1` through `codex-4` access is limited to these seven
+named identities, not all tailnet members:
+
+- `lcnbr@github`
+- `benruijl@github`
+- `valentin.hirschi@gmail.com`
+- `n.fink@bluewin.ch`
+- `seppanenkaapo@gmail.com`
+- `zeno.ca@gmail.com`
+- `SecretGmG@github`
+
+The personal/project grants below are in addition to that shared Codex access
+where eligible. The deliberate cross-account grants from the supplied policy
+have not been reduced to an older own-account-only draft.
+
+| Tailscale identity | Personal/project Unix accounts |
 | --- | --- |
-| `lcnbr@github` | `lcnbr` |
-| `benruijl@github` | `ben` |
-| `valentin.hirschi@gmail.com` | `vhirschi` |
+| `lcnbr@github` | `lcnbr`, `ben`, `vhirschi`, `external` |
+| `benruijl@github` | `ben`, `vhirschi`, `lcnbr` |
+| `valentin.hirschi@gmail.com` | `vhirschi`, `external`, `ben`, `lcnbr`, `lattice` |
 | `n.fink@bluewin.ch` | `nfink` |
 | `seppanenkaapo@gmail.com` | `kaapo` |
 | `zeno.ca@gmail.com` | `zeno` |
 | `SecretGmG@github` | `cedric` |
-| `kaelingre@gmail.com` (Gregor Kälin) | `external` |
-| `lukas.simon125@gmail.com` (Lukas Simon) | `external` |
-| `45grrj4j8m@privaterelay.appleid.com` (Victor Granados) | `lattice` |
+| `kaelingre@gmail.com` | `external` |
+| `lukas.simon125@gmail.com` | `external` |
+| `erdissshaw@gmail.com` | `external` |
+| `45grrj4j8m@privaterelay.appleid.com` | `lattice` |
+| `aellerthomsen@gmail.com` | `anders` |
 
-`external` is deliberately shared by Gregor and Lukas; only Victor is assigned
-`lattice`. Neither assignment grants access to the other project account or
-anyone else's personal account. Both project accounts are currently local to
-`itphlies`; this policy does not create them on other servers.
+`codex-dummy-0` through `codex-dummy-5` are available only through the
+`autogroup:owner` / `autogroup:admin` rule, not ordinary member, Network admin,
+or Billing admin roles. These are Tailscale roles, not Unix sudo groups.
+Anders is not added to the shared Codex allowlist or given Unix sudo access.
 
-All tailnet members retain shared access to five explicitly named Codex
-accounts: `codex` and `codex-1` through `codex-4`.
-The four explicitly named people in the original policy remain
-included, so a person using a shared node rather than tailnet membership does
-not lose their existing Codex access. A policy grant never creates an absent
-Unix account; host-local Codex accounts remain unavailable on hosts without them.
+The unrestricted network ACL and both Funnel node-attribute entries are
+unchanged. These SSH rules restrict Tailscale SSH, not ordinary OpenSSH keys,
+Unix permissions, sudo, or shared `/common` data. No root or mercury login is
+granted on tagged servers. Tag ownership remains `autogroup:admin`.
 
-The six `codex-dummy-0` through `codex-dummy-5` accounts are **admin-only** on
-tagged shared servers. A separate rule grants them only to the tailnet's Owner
-and Admin roles (`autogroup:owner`, `autogroup:admin`), not ordinary members,
-invited collaborators, or other administrative roles such as Network admin or
-Billing admin. The personal-account rules do not grant dummy access.
+## Offline validation
 
-This uses Tailscale roles, not Unix sudo membership. Confirm the intended
-administrator's Tailscale role before saving; matching the `lcnbr` Unix account
-does not itself confer access to the dummy accounts. No administrator roles or
-Unix privileges are changed by preparing this policy.
+From the checkout containing the canonical policy, run:
 
-No one is granted direct server login as `root`, `mercury`, or any other
-unassigned account. `lcnbr` retains its existing sudo permissions;
-this policy does not change Unix privileges, SSH keys, passwords, filesystem
-permissions, or shared workspace access. Shared Codex sessions and credentials
-are still shared by design.
+```console
+nix run path:.#tailscale-policy-check
+nix build path:.#checks.x86_64-linux.tailscale-policy
+```
 
-The original `autogroup:self` rule is deliberately preserved. On their own
-**untagged personal devices**, people can still log in as root or any non-root
-account. This exception does not match tagged shared servers. Removing that
-rule would also disable their existing personal-device Tailscale SSH access.
+The first command checks the canonical file (or one explicit JSON argument).
+The second additionally runs the validator's regression tests. The flake
+also exports this check for Linux ARM64 and Apple Silicon macOS. The pinned
+Nixpkgs release no longer supports Intel macOS. `just check-tailscale-policy`
+is a convenience wrapper for the first command.
 
-Network ACLs and both Funnel node-attribute entries are unchanged. Other network
-services and ordinary OpenSSH authentication are not restricted by the new
-server SSH rules. SSH actions remain `accept` to avoid introducing interactive
-reauthentication into existing app connections.
+The checker has no networking, credential lookup, or deployment code. Nix may
+fetch its pinned build dependencies on first use; the check itself runs offline
+in the Nix sandbox. It verifies:
 
-Tag assignment is tightened from all members to `autogroup:admin`. Tailscale's
-Owner/Admin/Network-admin roles have implicit tag ownership regardless of this
-list. Existing tagged devices and tagged credentials are not revoked.
+- Strict JSON, including duplicate-key and non-standard constant rejection.
+- The supported policy structure and explicit tagged-server username grants.
+- Granted usernames against the itphlies account list.
+- Every embedded SSH assertion, using synthetic ordinary-member identities.
+- Anders's own-account-only grant and denials for other configured accounts.
+- The seven-person shared Codex allowlist and admin/owner-only dummy access.
 
-## Additional mappings: do not guess
+This is deliberately a limited repository-specific model, not Tailscale's
+policy compiler. Unsupported matchers, actions, and fields fail with an error
+instead of being silently interpreted. Extend the model and tests deliberately
+before adopting new syntax. It does not discover live identities or roles,
+simulate the network ACL, or establish that a user/device can actually connect.
+Always perform authoritative Tailscale validation before a manual policy save.
 
-All ten human identities observed in local Tailscale status have a personal or
-project-account mapping in this draft. Any other person not represented above
-needs an explicit identity-to-account rule before personal server access will
-work. Local Tailscale status is not a complete tailnet roster. Unknown tailnet
-members retain shared Codex access, but no personal/project account is inferred.
-They do not receive dummy-account access unless assigned an Owner or Admin role.
+`sshTests` are validation assertions, not runtime deny rules. The supplied
+external/lattice tests contain fixed dummy-account denials; those assertions
+can fail if those identities later become Owner/Admin. They are preserved
+from the baseline, not silently rewritten. Local named-user fixtures assume
+ordinary members, with separate synthetic role checks for the dummy rules.
 
-When adding a mapping, add a matching `ssh` accept rule and `sshTests` entry;
-remove only that person's own username from their deny assertions. Do not restore
-an `autogroup:nonroot` rule for shared servers. `sshTests` are validation
-assertions, not runtime deny rules.
+## Manual deployment only
 
-The embedded tests no longer assert general access to dummy accounts. Their
-role-dependent allow/deny behavior is checked locally using synthetic ordinary
-member, Admin, Owner, and other-role fixtures. Fixed per-person dummy deny tests
-would be incorrect without confirming that person's Tailscale role: promoting
-them to Admin should intentionally grant dummy access.
+Nothing uploads or applies this policy automatically. There is no deployment
+service, activation hook, timer, CI apply job, or write-capable API wrapper.
+`clan machines update` and NixOS rebuilds continue to configure Tailscale peers
+but do not change the global policy from this file. The existing peer auth key
+is only for enrollment and is not repurposed for policy management.
 
-## Review and manual rollout
+To apply a reviewed change manually:
 
-1. Review the remaining proposed identity mappings and resolve any missing
-   personal-account assignments needed before the cutover. The administrator's
-   login mapping `lcnbr@github -> lcnbr` is confirmed; separately confirm the
-   intended dummy-account administrator has the tailnet Owner or Admin role.
-2. Keep an independently authenticated administrative session open. Save a copy
-   of the current tailnet policy for rollback.
-3. Replace the **entire** policy in Tailscale's access-control editor with this
-   file, rather than appending its SSH rules to the permissive existing ones.
-4. Inspect the editor's validation and all `sshTests` before saving. Local JSON
-   parsing and the limited policy checks do not replace Tailscale validation.
-5. From the administrator's client, test a fresh `tailscale ssh lcnbr@itphlies`
-   session. From a collaborator's client, test their own account and a Codex
-   account, then verify another person's account is rejected. Repeat for any
-   other shared server. Also verify a non-admin cannot log in as any dummy
-   account and an Owner/Admin can. No host rebuild, reboot, or agent restart is
-   required.
+1. Run both offline checks above and review the policy diff.
+2. Compare with the current policy in Tailscale's admin console. Reconcile any
+   newer external edits instead of overwriting them with an older checkout.
+3. Keep an independently authenticated administrative session open and save a
+   private copy of the current live policy for rollback.
+4. Paste the entire canonical JSON into the access-control editor. Inspect
+   Tailscale's validation and all `sshTests` before saving. The authoritative
+   validator may require that Anders's identity has joined the tailnet first.
+5. From Anders's client, test `tailscale ssh anders@itphlies`; verify a different
+   personal account is denied. Check existing allowed human and shared Codex
+   logins and admin/non-admin dummy access from the appropriate identities.
+
+Saving the policy changes live access. No host rebuild, reboot, or agent
+restart is required. Anders's local account and profile are already deployed;
+his new Tailscale SSH grant remains pending until an administrator saves it.
+
+If API/GitOps deployment is added later, use a separately approved, scoped
+policy-management credential stored via Clan secrets or the CI secret store,
+never plaintext in the policy. Deployment remains manual until explicitly changed.
 
 Sources:
 
 - [Tailscale policy syntax](https://tailscale.com/docs/reference/syntax/policy-file)
 - [SSH policy tests](https://tailscale.com/docs/reference/syntax/policy-file#ssh-tests)
-- [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh)
-- [Tag ownership](https://tailscale.com/docs/features/tags)
+- [Tailscale GitOps](https://tailscale.com/docs/integrations/github/gitops)

@@ -1,7 +1,7 @@
 let
   shared = import ./itppeach-itphlies.nix;
 
-  # Host-local project accounts retain codex's existing public SSH keys and
+  # Host-local accounts retain codex's existing public SSH keys and
   # non-admin groups. Never duplicate authentication/session state between users.
   codexAccess = builtins.head (builtins.filter (user: user.name == "codex") shared.users);
   additionalUsers = map (identity:
@@ -22,6 +22,10 @@ let
     {
       name = "lattice";
       uid = 1135;
+    }
+    {
+      name = "anders";
+      uid = 1136;
     }
   ];
 

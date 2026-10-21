@@ -16,6 +16,7 @@ in {
     ../../modules/shared.nix
     ../../modules/zfs-user-management.nix
     ../../modules/codex-context-size.nix
+    ../../modules/codex-agent-limit.nix
     ../../modules/cargo-build-cache.nix
     ../../modules/cargo-cache-pruning.nix
   ];

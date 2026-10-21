@@ -62,6 +62,38 @@ Check the helper without touching account data:
 nix build path:.#checks.x86_64-linux.codex-context-size
 ```
 
+## Subagent limit on itphlies
+
+All normal itphlies accounts, including personal users and future accounts,
+receive this default in their private, writable `~/.codex/config.toml`:
+
+```toml
+[agents]
+max_concurrent_threads_per_session = 12
+```
+
+This caps concurrently open spawned-agent threads, excluding the primary agent;
+it does not automatically launch twelve agents. See the
+[official subagent settings](https://learn.chatgpt.com/docs/agent-configuration/subagents).
+
+Account-owned `codex-agent-limit-*` oneshots run after the ZFS homes are mounted
+and after that account's context-setting merger, if present. They change only
+the concurrency limit and remove its legacy `max_threads` alias, which cannot
+coexist with the canonical key. Other preferences, agent roles, models, feature
+flags, authentication and session history are not changed. A first original
+config is backed up privately as `config.toml.before-agent-limit`; missing
+configs are created mode `0600`. Invalid TOML, unsafe ownership/symlinks, and
+detected concurrent edits are rejected without overwriting the config.
+
+Deployment does not restart running agent servers. Start a fresh session or
+restart an existing server when its work can be interrupted to use the new
+startup settings; explicit client or project overrides may still take precedence.
+
+```console
+nix build path:.#checks.x86_64-linux.codex-agent-limit
+nix build path:.#checks.x86_64-linux.codex-agent-limit-module
+```
+
 ## Claude Code and Remote Control
 
 All managed accounts also receive the pinned `claude-code` package. Its native

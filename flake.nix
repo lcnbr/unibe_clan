@@ -163,6 +163,9 @@
             };
             codex-context-size =
               (pkgs.callPackage ./home-manager/codex/context-size-package.nix {}).tests.context-size;
+            codex-agent-limit =
+              (pkgs.callPackage ./home-manager/codex/agent-limit-package.nix {}).tests.agent-limit;
+            codex-agent-limit-module = import ./modules/tests/codex-agent-limit-module-test.nix { inherit pkgs; };
             zfs-user-home-init = import ./modules/tests/zfs-user-home-init-test.nix { inherit pkgs; };
             cargo-build-cache-home-manager = import ./home-manager/codex/tests/cargo-build-cache-test.nix {
               inherit pkgs;

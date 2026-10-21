@@ -58,6 +58,7 @@
         meta.name = "unibe-clan"; # Ensure to choose a unique name.
 
         modules.tailscale = import ./service-modules/tailscale.nix;
+        modules.amp-runner = import ./service-modules/amp-runner.nix;
         modules.nixci-cache = import ./service-modules/nixci-cache.nix;
         modules.codex-usage-dashboard = import ./service-modules/codex-usage-dashboard.nix {
           inherit inputs;
@@ -73,6 +74,14 @@
           roles.peer.machines.itpmario = {};
           roles.peer.machines.itppeach = {};
           roles.peer.machines.itphlies = {};
+        };
+
+        inventory.instances.amp-runner = {
+          module = {
+            name = "amp-runner";
+            input = "self";
+          };
+          roles.host.machines.itphlies = { };
         };
 
         inventory.instances.nixci-cache = {
@@ -148,6 +157,7 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             codex-cli = inputs.codex-nix.packages.${system}.default;
+            amp-cli = import ./packages/amp/package.nix { inherit pkgs; };
           }
         );
 
@@ -177,6 +187,9 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             codex-cli = inputs.codex-nix.packages.${system}.default;
+            amp-cli = import ./packages/amp/package.nix { inherit pkgs; };
+            amp-runner-module = import ./modules/tests/amp-runner-module-test.nix { inherit pkgs; };
+            amp-runner-launcher = import ./modules/tests/amp-runner-launcher-test.nix { inherit pkgs; };
             home-manager-starter = import ./home-manager-templates/tests/default-home-test.nix {
               inherit pkgs;
               home-manager = inputs.home-manager;

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capacity & storage — design directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;background:transparent}*{box-sizing:border-box}[hidden]{display:none!important}
+#dashboard-showcase{font:14px/1.45 system-ui,sans-serif;color:var(--foreground,#202622)}
+#dashboard-showcase button,#dashboard-showcase select,#dashboard-showcase input{font:inherit}
+#dashboard-showcase button,#dashboard-showcase summary{cursor:pointer}
+.showcase-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 12px}
+.showcase-choices{display:flex;gap:5px;flex-wrap:wrap}
+.showcase-choices button{background:transparent;color:inherit;border:1px solid var(--border,#777);padding:8px 12px;border-radius:7px;min-height:40px;display:flex;gap:7px;align-items:center}
+.showcase-choices button[aria-pressed=true]{background:var(--secondary,#ddd);color:var(--foreground,#222);border-color:var(--foreground,#222)}
+.showcase-swatch{height:10px;width:10px;border-radius:50%;background:var(--swatch);box-shadow:0 0 0 1px #7c837b55}
+.showcase-size{margin-left:auto;display:flex;gap:6px;align-items:center;font-size:12px}
+.showcase-size select{background:var(--background,#fff);color:inherit;border:1px solid var(--border,#999);border-radius:6px;padding:7px}
+.showcase-caption{margin:0 0 14px;font-size:12px;color:var(--muted-foreground,#69716b);min-height:18px}
+.dash-stage{width:100%;margin:auto;container-type:inline-size;container-name:dash}
+.dash-stage[data-device=phone]{max-width:390px}
+.dash{
+ --dash-bg:#161a19;--dash-panel:#1c211f;--dash-raised:#252c28;--dash-text:#edf1ed;--dash-muted:#a6b2a9;--dash-line:#343e37;--dash-accent:#b6d5a2;--dash-soft:#27372c;--dash-warning:#efc48a;--dash-font:'Geist',sans-serif;--dash-mono:'Geist Mono',monospace;
+ background:var(--dash-bg);color:var(--dash-text);font:14px/1.5 var(--dash-font);border-radius:var(--radius,12px);padding:22px;min-width:0;color-scheme:dark;
+}
+.dash[data-theme=paper]{--dash-bg:#f6f3eb;--dash-panel:#fffdf7;--dash-raised:#ece9df;--dash-text:#24362e;--dash-muted:#626e64;--dash-line:#d9ddd0;--dash-accent:#2f674b;--dash-soft:#e5ecdf;--dash-warning:#85520c;--dash-font:'IBM Plex Sans',sans-serif;--dash-mono:'IBM Plex Mono',monospace;color-scheme:light}
+.dash[data-theme=midnight]{--dash-bg:#101c2c;--dash-panel:#152437;--dash-raised:#1f3349;--dash-text:#e8eff8;--dash-muted:#a4b6cb;--dash-line:#30455c;--dash-accent:#92c9f2;--dash-soft:#203b53;--dash-warning:#efbd89;--dash-font:'Manrope',sans-serif;--dash-mono:'JetBrains Mono',monospace;color-scheme:dark}
+.dash button,.dash select,.dash input{font-family:var(--dash-font);color:var(--dash-text);accent-color:var(--dash-accent)}
+.dash button{border:0;background:transparent}
+.dash :focus-visible{outline:2px solid var(--dash-accent);outline-offset:3px}
+.dash-top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:20px;border-bottom:1px solid var(--dash-line)}
+.dash-brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.3px;font-size:17px}
+.dash-mark{display:flex;gap:3px;align-items:end;width:20px;height:19px}
+.dash-mark i{width:4px;background:var(--dash-accent);border-radius:1px}.dash-mark i:nth-child(1){height:9px}.dash-mark i:nth-child(2){height:16px}.dash-mark i:nth-child(3){height:12px}
+.dash-host{font:11px var(--dash-mono);color:var(--dash-muted)}
+.dash-nav{display:flex;gap:22px;border-bottom:1px solid var(--dash-line);margin:0 0 22px}
+.dash-nav button{padding:13px 1px 11px;font-weight:500;position:relative;color:var(--dash-muted)}
+.dash-nav button[aria-pressed=true]{color:var(--dash-accent)}
+.dash-nav button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;height:2px;left:0;right:0;background:var(--dash-accent)}
+.dash-workspace{min-width:0}.dash-content{min-width:0}.dash-pane{min-width:0}
+.dash-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:17px}
+.dash h1{font-size:23px;font-weight:600;letter-spacing:-.7px;margin:0}
+.dash-meta{font-size:11px;color:var(--dash-muted)}
+.dash-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
+.dash-toolbar label{display:flex;align-items:center;gap:6px;font-size:12px}
+.dash-toolbar select{padding:7px 8px;background:var(--dash-panel);border:1px solid var(--dash-line);border-radius:6px;max-width:180px;font-size:12px}
+.dash-toolbar input[type=checkbox]{width:15px;height:15px;margin:0}
+.dash-count{color:var(--dash-muted);font-size:12px}
+.dash-cap-head,.dash-account-main{display:grid;grid-template-columns:minmax(110px,1.25fr) minmax(100px,1fr) 95px;column-gap:24px;align-items:center}
+.dash-cap-head{font-size:11px;color:var(--dash-muted);padding:0 8px 10px;border-bottom:1px solid var(--dash-line)}
+.dash-cap-head span:not(:first-child){text-align:right}
+.dash-account{border-bottom:1px solid var(--dash-line)}
+.dash-account-main{width:100%;text-align:left;padding:13px 8px!important;border-radius:3px}
+.dash-account-main:hover,.dash-tree-row:hover{background:var(--dash-panel)}
+.dash-account-name{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:500;min-width:0}
+.dash-chevron{color:var(--dash-muted);display:inline-flex;width:9px;justify-content:center;flex-shrink:0;font-family:system-ui;font-size:15px;line-height:1}
+.dash-account-main[aria-expanded=true] .dash-chevron{transform:rotate(90deg)}
+.dash-account-sub{display:block;font-size:11px;color:var(--dash-muted);font-weight:400;margin-top:1px}
+.dash-account-sub.dash-plan{display:inline;margin-left:7px}
+.dash-mobile-reset{display:none}
+.dash-meter-value{display:block;font:13px var(--dash-mono);text-align:right;margin-bottom:6px}
+.dash-meter{display:block;background:var(--dash-raised);height:4px;border-radius:3px;overflow:hidden}
+.dash-meter i{display:block;width:var(--amount);height:4px;background:var(--dash-accent);border-radius:3px}
+.dash-low .dash-meter i{background:var(--dash-warning)}
+.dash-reset{font:12px/1.6 var(--dash-mono);text-align:right}
+.dash-reset small{display:block;font:11px var(--dash-font);color:var(--dash-muted)}
+.dash-status{font-size:11px;text-align:right;color:var(--dash-accent);white-space:nowrap}
+.dash-low .dash-status{color:var(--dash-warning)}
+.dash-inline-warning{color:var(--dash-warning)}
+.dash-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.dash-account-details{padding:0 8px 14px 26px}
+.dash-detail-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:var(--dash-panel);padding:12px;border-radius:6px;margin-top:2px}
+.dash-detail-grid dt{color:var(--dash-muted);font-size:11px}.dash-detail-grid dd{margin:4px 0 0;font:12px var(--dash-mono)}
+.dash-detail-email{font:11px var(--dash-mono);color:var(--dash-muted);overflow-wrap:anywhere;margin-bottom:10px}
+.dash-notes{font-size:12px;color:var(--dash-muted);margin-top:16px}
+.dash-notes summary{padding:4px 0;min-height:28px}
+.dash-notes p{margin:9px 0 0;max-width:62ch}
+.dash-foot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--dash-muted);margin-top:22px;padding-top:13px;border-top:1px solid var(--dash-line)}
+.dash-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--dash-panel);border-left:2px solid var(--dash-accent);padding:15px 16px;gap:12px;margin:0 0 17px}
+.dash-summary dt{color:var(--dash-muted);font-size:11px}
+.dash-summary dd{margin:5px 0 0;font:20px var(--dash-mono);letter-spacing:-.7px;white-space:nowrap}
+.dash-summary dd small{font-size:12px;letter-spacing:0;color:var(--dash-muted)}
+.dash-storage-context{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin:0 0 8px}
+.dash-storage-context strong{font:13px var(--dash-mono)}
+.dash-storage-context span{color:var(--dash-muted);font-size:11px}
+.dash-dir-head,.dash-tree-row{display:grid;grid-template-columns:minmax(0,1fr) 88px 88px;gap:16px;align-items:center}
+.dash-dir-head{font-size:11px;color:var(--dash-muted);padding:8px 7px;border-bottom:1px solid var(--dash-line)}
+.dash-dir-head span:not(:first-child){text-align:right}
+.dash-tree-row{padding:9px 7px;min-height:40px;border-bottom:1px solid var(--dash-line)}
+.dash-dir-name{display:flex;align-items:center;gap:8px;min-width:0;padding-left:calc(var(--depth,0)*17px);position:relative}
+.dash-dir-name button{display:flex;align-items:center;gap:8px;min-width:0;padding:2px 0;text-align:left}
+.dash-dir-label{font:12px var(--dash-mono);overflow-wrap:anywhere;text-align:left}
+.dash-dir-toggle[aria-expanded=true] .dash-chevron{transform:rotate(90deg)}
+.dash-dir-leaf{display:flex;gap:8px;align-items:center;min-width:0}
+.dash-dir-leaf .dash-chevron{font-size:10px;opacity:.6}
+.dash-dir-bar{height:3px;background:var(--dash-raised);flex:1;min-width:24px;max-width:120px;margin:1px 0 0 6px;overflow:hidden;border-radius:3px}
+.dash-dir-bar i{display:block;background:var(--dash-accent);width:var(--amount);height:3px;opacity:.6}
+.dash-row-bar{display:none;grid-column:1/-1;height:2px;background:var(--dash-raised);margin-top:1px;border-radius:2px;overflow:hidden}
+.dash-row-bar i{display:block;height:2px;width:var(--amount);background:var(--dash-accent);opacity:.65}
+.dash-tree-row[data-depth='1'],.dash-tree-row[data-depth='2'],.dash-tree-row[data-depth='3']{background:var(--dash-panel)}
+.dash-tree-row[data-depth='1'] .dash-dir-name::before,.dash-tree-row[data-depth='2'] .dash-dir-name::before,.dash-tree-row[data-depth='3'] .dash-dir-name::before{content:'';position:absolute;width:1px;background:var(--dash-line);left:calc(var(--depth)*17px - 10px);top:-12px;bottom:-12px}
+.dash-number{font:12px var(--dash-mono);text-align:right;white-space:nowrap}
+.dash-apparent{color:var(--dash-muted)}
+.dash-tree-key{font-size:11px;color:var(--dash-muted);margin:10px 7px 0}
+.dash-user{margin-top:18px;border-top:1px solid var(--dash-line);padding-top:8px}
+.dash-user summary{font-size:12px;padding:7px 0}
+.dash-user-body{font-size:12px;color:var(--dash-muted);padding:5px 0}
+.dash-user-body button{color:var(--dash-accent);font-size:12px;text-decoration:underline;padding:5px 0}
+.dash-common{border-top:1px solid var(--dash-line);margin-top:10px}
+.dash-common summary{padding:12px 0;display:flex;gap:9px;align-items:center;font:12px var(--dash-mono)}
+.dash-common summary::before{content:'›';font:16px system-ui;color:var(--dash-muted)}
+.dash-common[open] summary::before{transform:rotate(90deg)}
+.dash-common summary span:last-child{margin-left:auto;color:var(--dash-muted)}
+.dash-common p{font-size:12px;color:var(--dash-muted);margin:0 0 8px}
+.dash[data-theme=paper] .dash-top{border-bottom:2px solid var(--dash-text)}
+.dash[data-theme=paper] .dash-heading{margin-bottom:21px}.dash[data-theme=paper] h1{font-size:26px;font-weight:500}
+.dash[data-theme=paper] .dash-account-main{padding-top:17px!important;padding-bottom:17px!important}
+.dash[data-theme=paper] .dash-summary{background:transparent;border-left:0;border-top:1px solid var(--dash-line);border-bottom:1px solid var(--dash-line);padding:15px 0}
+.dash[data-theme=paper] .dash-account-details .dash-detail-grid{background:var(--dash-raised)}
+.dash[data-theme=paper] .dash-tree-row{min-height:48px;background:transparent}
+.dash[data-theme=paper] .dash-meter,.dash[data-theme=paper] .dash-meter i{height:6px}
+.dash[data-theme=paper] .dash-dir-bar,.dash[data-theme=paper] .dash-dir-bar i{height:5px}
+.dash[data-theme=midnight] .dash-workspace{display:grid;grid-template-columns:93px minmax(0,1fr);gap:22px;padding-top:22px}
+.dash[data-theme=midnight] .dash-nav{flex-direction:column;gap:5px;border:0;margin:0;border-right:1px solid var(--dash-line);padding-right:12px;align-self:stretch}
+.dash[data-theme=midnight] .dash-nav button{text-align:left;padding:8px;border-radius:5px;font-size:12px}
+.dash[data-theme=midnight] .dash-nav button[aria-pressed=true]{background:var(--dash-soft)}
+.dash[data-theme=midnight] .dash-nav button::after{display:none}
+.dash[data-theme=midnight] .dash-cap-head,.dash[data-theme=midnight] .dash-account-main{grid-template-columns:minmax(80px,1fr) minmax(80px,1fr) 65px;gap:16px}
+.dash[data-theme=midnight] .dash-dir-head,.dash[data-theme=midnight] .dash-tree-row{gap:10px;grid-template-columns:minmax(0,1fr) 77px 77px}
+.dash[data-theme=midnight] .dash-dir-bar{display:none}
+.dash[data-theme=midnight] .dash-row-bar{display:block}
+.dash[data-theme=midnight] .dash-tree-row{row-gap:5px}
+.showcase-reference{font-size:12px;margin-top:14px;color:var(--muted-foreground,#69716b)}
+.showcase-reference summary{padding:6px 0;cursor:pointer}.showcase-reference img{display:block;width:100%;height:auto;margin-top:10px;border-radius:8px}
+@container dash (max-width:560px){
+ .dash{padding:16px}.dash-top{padding-bottom:16px}.dash-brand{font-size:15px}.dash-host{font-size:11px}
+ .dash-heading{margin-bottom:14px}.dash h1{font-size:22px}.dash-heading .dash-meta{font-size:11px}
+ .dash-cap-head,.dash-account-main,.dash[data-theme=midnight] .dash-cap-head,.dash[data-theme=midnight] .dash-account-main{grid-template-columns:minmax(87px,1fr) minmax(80px,.8fr);gap:16px}
+ .dash-reset,.dash-reset-head{display:none}.dash-mobile-reset{display:block}.dash-account-sub.dash-plan{display:none}
+ .dash-account-main{padding:12px 3px!important}.dash-cap-head{padding:0 3px 9px}.dash-account-name{gap:7px;font-size:12px}
+ .dash-account-details{padding-left:16px}.dash-detail-grid{gap:7px;padding:10px}
+ .dash-meter-value{font-size:12px}.dash-status{font-size:11px}
+ .dash-nav{margin-bottom:18px}.dash-summary{padding:13px 10px;gap:10px}.dash-summary dd{font-size:17px}.dash-summary dd small{font-size:11px}
+ .dash-dir-head,.dash-tree-row,.dash[data-theme=midnight] .dash-dir-head,.dash[data-theme=midnight] .dash-tree-row{grid-template-columns:minmax(0,1fr) 72px 72px;gap:9px;padding-left:0;padding-right:0}
+ .dash-dir-bar{display:none}.dash-row-bar{display:block}.dash-tree-row{row-gap:5px}.dash-dir-name{padding-left:calc(var(--depth,0)*11px);gap:5px}.dash-dir-name button,.dash-dir-leaf{gap:5px}
+ .dash-dir-label,.dash-number{font-size:11px}.dash-dir-name::before{left:calc(var(--depth)*11px - 7px)!important}
+ .dash-storage-context span{font-size:11px}.dash-tree-key{font-size:11px;margin-left:0}
+ .dash[data-theme=midnight] .dash-workspace{display:block;padding-top:0}
+ .dash[data-theme=midnight] .dash-nav{flex-direction:row;border-right:0;border-bottom:1px solid var(--dash-line);padding:10px 0;margin-bottom:18px}
+ .dash[data-theme=midnight] .dash-nav button{padding:6px 12px}
+}
+@media(max-width:420px){.showcase-controls{gap:8px}.showcase-choices{gap:4px}.showcase-choices button{font-size:12px!important;padding:8px;gap:5px}.showcase-size{font-size:11px;gap:4px}.showcase-size select{padding:6px 3px;font-size:11px!important}.showcase-caption{font-size:11px}}
+@media(pointer:coarse){.dash-nav button,.dash-dir-name button,.dash-account-main,.dash-notes summary,.dash-user summary{min-height:44px}.dash-tree-row{padding-top:2px;padding-bottom:2px}.dash-common summary{min-height:44px}.dash-toolbar select{font-size:16px;max-width:150px}}
+</style>
+</head>
+<body>
+<div id="dashboard-showcase">
+ <div class="showcase-controls" aria-label="Design options">
+  <div class="showcase-choices" aria-label="Color and type direction">
+   <button type="button" data-design="graphite" aria-pressed="true"><span class="showcase-swatch" style="--swatch:#b6d5a2"></span>Graphite</button>
+   <button type="button" data-design="paper" aria-pressed="false"><span class="showcase-swatch" style="--swatch:#2f674b"></span>Paper</button>
+   <button type="button" data-design="midnight" aria-pressed="false"><span class="showcase-swatch" style="--swatch:#92c9f2"></span>Midnight</button>
+  </div>
+  <label class="showcase-size">View <select id="showcase-device" aria-label="Preview width"><option value="wide">Wide</option><option value="phone">Phone</option></select></label>
+ </div>
+ <p class="showcase-caption" id="showcase-caption" aria-live="polite">Sage on charcoal · Geist + Geist Mono · compact rows</p>
+ <div class="dash-stage" data-device="wide">
+  <div class="dash" data-theme="graphite">
+   <header class="dash-top">
+    <div class="dash-brand"><span class="dash-mark" aria-hidden="true"><i></i><i></i><i></i></span>Capacity & storage</div>
+    <span class="dash-host">itphlies</span>
+   </header>
+   <div class="dash-workspace">
+    <nav class="dash-nav" aria-label="Dashboard sections">
+     <button type="button" data-view="capacity" aria-pressed="true" aria-controls="showcase-capacity">Capacity</button>
+     <button type="button" data-view="storage" aria-pressed="false" aria-controls="showcase-storage">Storage</button>
+    </nav>
+    <main class="dash-content">
+     <section id="showcase-capacity" class="dash-pane" aria-label="Account capacity">
+      <div class="dash-heading"><h1>Accounts</h1><span class="dash-meta">Updated just now</span></div>
+      <div class="dash-toolbar">
+       <span class="dash-count">6 accounts · 1 low quota</span>
+       <label>Sort <select id="showcase-sort"><option value="account">Account</option><option value="quota">Quota remaining</option><option value="reset">Next reset</option></select></label>
+      </div>
+      <div class="dash-cap-head" aria-hidden="true"><span>Account</span><span>Week remaining</span><span class="dash-reset-head">Next reset</span></div>
+      <div id="showcase-accounts"></div>
+      <details class="dash-notes"><summary>About quotas and credits</summary><p>Bars show weekly quota remaining. Open an account for credits, lifetime tokens, users and active chats. Weekly quota and usage credits are tracked separately.</p></details>
+     </section>
+     <section id="showcase-storage" class="dash-pane" aria-label="Storage usage" hidden>
+      <div class="dash-heading"><h1>Storage</h1><span class="dash-meta">ZFS · just now</span></div>
+      <dl class="dash-summary" aria-label="Shared dataset accounting">
+       <div><dt>Live data</dt><dd>6.57 <small>TiB</small></dd></div>
+       <div><dt>Snapshots</dt><dd>9.6 <small>GiB</small></dd></div>
+       <div><dt>Available</dt><dd>3.3 <small>TiB</small></dd></div>
+      </dl>
+      <div class="dash-storage-context"><strong>/shared</strong><span>Directory index · 2h ago</span></div>
+      <div class="dash-dir-head" aria-hidden="true"><span>Directory</span><span>Allocated</span><span>Apparent</span></div>
+      <div id="showcase-tree"></div>
+      <p class="dash-tree-key">Bars compare cached allocation with the largest root directory.</p>
+      <details class="dash-notes"><summary>How storage is measured</summary><p>ZFS reports dataset space, including separate snapshot usage. Directory sizes come from a cached index. Allocated is filesystem-reported block allocation; apparent is file length. Neither is a promise of space reclaimable by deletion.</p><p>The directory index is partial. A · marks an end of the available breakdown; deeper files may still exist.</p></details>
+      <details class="dash-common"><summary><span>/common</span><span>≥ 312 GiB indexed</span></summary><p>Lower-bound directory estimates. Live dataset accounting and cached directory sizes remain separate.</p></details>
+      <details class="dash-user"><summary>codex-2 · ownership details</summary><div class="dash-user-body">Files owned by codex-2 across all of /shared: <strong>4.78 TiB</strong>.<br><button id="showcase-browse" type="button">Browse /shared/codex-2 ↑</button></div></details>
+     </section>
+     <footer class="dash-foot"><span>Design preview · sample data</span><span id="showcase-type-label">Geist / Geist Mono</span></footer>
+    </main>
+   </div>
+  </div>
+ </div>
+ <details class="showcase-reference"><summary>Current layout reference</summary><img id="showcase-reference-image" src="/tmp/clan-shared-storage-20261023/work/dashboard-showcase/current-capacity.png" alt="Current Capacity dashboard, before these proposed changes"></details>
+</div>
+<script>
+(()=>{
+ const root=document.getElementById('dashboard-showcase');
+ const dash=root.querySelector('.dash');
+ const captions={graphite:['Sage on charcoal · Geist + Geist Mono · compact rows','Geist / Geist Mono'],paper:['Forest on warm paper · IBM Plex Sans + Mono · quieter rules, more breathing room','IBM Plex Sans / Mono'],midnight:['Ice blue on navy · Manrope + JetBrains Mono · side navigation','Manrope / JetBrains Mono']};
+ const accounts=[
+  {id:'primary',name:'Primary',email:'localunitarity@gmail.com',remaining:57,reset:'6d 20h',resetHours:164,credits:'0',tokens:'50.4B',users:'1',chats:'1'},
+  {id:'plus1',name:'Account +1',email:'localunitarity+1@gmail.com',remaining:64,reset:'6d 19h',resetHours:163,credits:'6,207.41',tokens:'47.9B',users:'1',chats:'Unknown'},
+  {id:'plus2',name:'Account +2',email:'localunitarity+2@gmail.com',remaining:11,reset:'6d 21h',resetHours:165,credits:'0',tokens:'46.2B',users:'1',chats:'1'},
+  {id:'plus3',name:'Account +3',email:'localunitarity+3@gmail.com',remaining:59,reset:'6d 20h',resetHours:164,credits:'0',tokens:'45.8B',users:'1',chats:'1'},
+  {id:'plus4',name:'Account +4',email:'localunitarity+4@gmail.com',remaining:100,reset:'On use',resetHours:Infinity,credits:'49.98',tokens:'30.0B',users:'1',chats:'Unknown'},
+  {id:'plus5',name:'Account +5',email:'localunitarity+5@gmail.com',remaining:100,reset:'On use',resetHours:Infinity,credits:'0',tokens:'34.3B',users:'—',chats:'—'}
+ ];
+ const dirs=[
+  {id:'codex2',name:'codex-2',allocated:'4.77 TiB',apparent:'14.61 TiB',amount:100,children:[
+   {id:'rustred',name:'rustred',allocated:'3.92 TiB',apparent:'12.10 TiB',amount:82.2,children:[
+    {id:'campaigns',name:'campaigns',allocated:'3.64 TiB',apparent:'11.24 TiB',amount:76.3,children:[
+     {id:'five-loop',name:'five-loop-minimal-r0',allocated:'2.12 TiB',apparent:'6.31 TiB',amount:44.4},
+     {id:'finite',name:'finite-demand',allocated:'1.48 TiB',apparent:'4.83 TiB',amount:31}
+    ]},
+    {id:'rust-target',name:'target',allocated:'104 GiB',apparent:'218 GiB',amount:2.1}
+   ]},
+   {id:'dev',name:'dev',allocated:'618 GiB',apparent:'1.81 TiB',amount:12.7}
+  ]},
+  {id:'external',name:'external',allocated:'684 GiB',apparent:'2.20 TiB',amount:14,children:[{id:'roulette',name:'roulette',allocated:'410 GiB',apparent:'1.28 TiB',amount:8.4}]},
+  {id:'codex',name:'codex',allocated:'412 GiB',apparent:'1.35 TiB',amount:8.4,children:[{id:'codex-dev',name:'dev',allocated:'355 GiB',apparent:'1.18 TiB',amount:7.3}]},
+  {id:'vhirschi',name:'vhirschi',allocated:'315 GiB',apparent:'964 GiB',amount:6.4,children:[{id:'vh-projects',name:'projects',allocated:'270 GiB',apparent:'803 GiB',amount:5.5}]},
+  {id:'anders',name:'anders',allocated:'255 GiB',apparent:'784 GiB',amount:5.2,children:[{id:'an-projects',name:'projects',allocated:'206 GiB',apparent:'656 GiB',amount:4.2}]}
+ ];
+ const expanded=new Set(['codex2','rustred']);
+ const openAccounts=new Set();
+ function setDesign(name){
+  dash.dataset.theme=name;
+  root.querySelectorAll('[data-design]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.design===name)));
+  root.querySelector('#showcase-caption').textContent=captions[name][0];
+  root.querySelector('#showcase-type-label').textContent=captions[name][1];
+ }
+ root.querySelectorAll('[data-design]').forEach(b=>b.addEventListener('click',()=>setDesign(b.dataset.design)));
+ root.querySelector('#showcase-device').addEventListener('change',e=>root.querySelector('.dash-stage').dataset.device=e.target.value);
+ function setView(view){
+  root.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));
+  root.querySelector('#showcase-capacity').hidden=view!=='capacity';root.querySelector('#showcase-storage').hidden=view!=='storage';
+  const reference=root.querySelector('#showcase-reference-image');
+  reference.src=view==='capacity'?'/tmp/clan-shared-storage-20261023/work/dashboard-showcase/current-capacity.png':'/tmp/clan-shared-storage-20261023/work/dashboard-showcase/current-storage.png';
+  reference.alt='Current '+(view==='capacity'?'Capacity':'Storage')+' dashboard, before these proposed changes';
+ }
+ root.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.view)));
+ function renderAccounts(){
+  const sort=root.querySelector('#showcase-sort').value;
+  const sorted=[...accounts].sort(sort==='quota'?(a,b)=>b.remaining-a.remaining:sort==='reset'?(a,b)=>a.resetHours-b.resetHours:()=>0);
+  root.querySelector('#showcase-accounts').innerHTML=sorted.map(a=>{
+   const isOpen=openAccounts.has(a.id), low=a.remaining<15;
+   return `<article class="dash-account ${low?'dash-low':''}"><button class="dash-account-main" type="button" data-account="${a.id}" aria-expanded="${isOpen}" aria-controls="account-${a.id}" aria-label="${a.name}, Pro plan, ${a.remaining}% weekly quota remaining${low?', low quota':''}, ${a.reset==='On use'?'cycle starts on next use':'resets in '+a.reset}; account details"><span class="dash-account-name"><span class="dash-chevron" aria-hidden="true">›</span><span>${a.name}<span class="dash-account-sub dash-plan">Pro${low?' · <span class="dash-inline-warning">Low quota</span>':''}</span><span class="dash-account-sub dash-mobile-reset">${a.reset==='On use'?'Starts on use':'Reset '+a.reset}${low?' · <span class="dash-inline-warning">Low</span>':''}</span></span></span><span><span class="dash-meter-value">${a.remaining}%</span><span class="dash-meter" aria-hidden="true" style="--amount:${a.remaining}%"><i></i></span></span><span class="dash-reset">${a.reset}<small>${a.reset==='On use'?'No cycle yet':'weekly'}</small></span></button><div class="dash-account-details" id="account-${a.id}" ${isOpen?'':'hidden'}><div class="dash-detail-email">${a.email}</div><dl class="dash-detail-grid"><div><dt>Credits</dt><dd>${a.credits}</dd></div><div><dt>Lifetime tokens</dt><dd>${a.tokens}</dd></div><div><dt>Users / chats</dt><dd>${a.users} / ${a.chats}</dd></div></dl></div></article>`;
+  }).join('');
+ }
+ root.querySelector('#showcase-sort').addEventListener('change',renderAccounts);
+ root.querySelector('#showcase-accounts').addEventListener('click',e=>{
+  const b=e.target.closest('[data-account]');if(!b)return;
+  const id=b.dataset.account;openAccounts.has(id)?openAccounts.delete(id):openAccounts.add(id);
+  const open=openAccounts.has(id);b.setAttribute('aria-expanded',String(open));root.querySelector('#account-'+id).hidden=!open;
+ });
+ function treeMarkup(nodes,depth=0,parent='/shared'){
+  return nodes.map(n=>{
+   const path=parent+'/'+n.name,open=expanded.has(n.id),name=n.children?`<button class="dash-dir-toggle" type="button" data-dir="${n.id}" aria-expanded="${open}" aria-controls="dir-children-${n.id}" aria-label="${path}: ${n.allocated} allocated, ${n.apparent} apparent"><span class="dash-chevron" aria-hidden="true">›</span><span class="dash-dir-label">${n.name}</span></button>`:`<span class="dash-dir-leaf"><span class="dash-chevron" aria-hidden="true">·</span><span class="dash-dir-label">${n.name}</span></span>`;
+   return `<div class="dash-tree-row" data-depth="${depth}" style="--depth:${depth}"><div class="dash-dir-name">${name}<span class="dash-dir-bar" aria-hidden="true" style="--amount:${n.amount}%"><i></i></span></div><span class="dash-number"><span class="dash-sr-only">Allocated: </span>${n.allocated}</span><span class="dash-number dash-apparent"><span class="dash-sr-only">Apparent: </span>${n.apparent}</span><span class="dash-row-bar" aria-hidden="true" style="--amount:${n.amount}%"><i></i></span></div>`+(n.children?`<div id="dir-children-${n.id}" ${open?'':'hidden'}>${treeMarkup(n.children,depth+1,path)}</div>`:'');
+  }).join('');
+ }
+ root.querySelector('#showcase-tree').innerHTML=treeMarkup(dirs);
+ root.querySelector('#showcase-tree').addEventListener('click',e=>{
+  const b=e.target.closest('[data-dir]');if(!b)return;const id=b.dataset.dir;
+  expanded.has(id)?expanded.delete(id):expanded.add(id);const open=expanded.has(id);
+  b.setAttribute('aria-expanded',String(open));root.querySelector('#dir-children-'+id).hidden=!open;
+ });
+ root.querySelector('#showcase-browse').addEventListener('click',()=>{
+  expanded.add('codex2');const b=root.querySelector('[data-dir=codex2]');b.setAttribute('aria-expanded','true');root.querySelector('#dir-children-codex2').hidden=false;b.focus();b.scrollIntoView({block:'nearest'});
+ });
+ renderAccounts();
+ document.fonts.ready.then(()=>console.log('Showcase ready', {fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),width:document.documentElement.clientWidth,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth}));
+})();
+</script>
+</body>
+</html>

@@ -255,6 +255,72 @@ test("shared dataset snapshots are distinct from UID accounting and preserve unk
   assert.equal(logic.quotaIsStale(shared, Date.parse("2026-10-23T20:06:00Z")), true);
 });
 
+test("shared overview uses only each user's shared directory and ranks known sizes before unknown", () => {
+  const source = [user("small", [root("home", 9999), root("shared", 10, { path: "/shared/small" })]),
+    user("large", [root("shared", 100, { path: "/shared/large" })]),
+    user("empty", [root("shared", 0, { path: "/shared/empty" })]),
+    user("mismatch", [root("shared", 99999, { path: "/shared/large" })]), { username: "missing" }];
+  const before = JSON.stringify(source);
+  const entries = logic.sharedDirectoryEntries(source);
+  assert.deepEqual(entries.map(({ user }) => user.username), ["large", "small", "empty", "mismatch", "missing"]);
+  assert.equal(entries[0].root, source[1].storage.roots[0]);
+  assert.equal(logic.rootMeasurement(entries[2].root, "allocatedBytes"), 0);
+  for (const entry of entries.slice(3)) {
+    assert.equal(entry.root.path, `/shared/${entry.user.username}`);
+    assert.equal(entry.root.state, "unavailable");
+    assert.equal(logic.rootMeasurement(entry.root, "allocatedBytes"), null);
+    assert.equal(entry.root.directories, undefined);
+  }
+  assert.equal(JSON.stringify(source), before);
+  assert.deepEqual(logic.sharedDirectoryEntries(undefined), []);
+  assert.deepEqual(logic.sharedDirectoryEntries(source, "/shared/missing").map(({ user }) => user.username), ["missing"]);
+  assert.deepEqual(logic.selectUsers(source, "/shared/missing").map((user) => user.username), ["missing"]);
+});
+
+test("shared overview searches nested folders and never presents stopped index prefixes as measured", () => {
+  const source = [user("finished", [root("shared", 20, { path: "/shared/finished", directories: [
+    { name: "project", path: "project", allocatedBytes: 10, directories: [{ name: "checkpoints", path: "project/checkpoints", allocatedBytes: 5 }] }] })]),
+    user("stopped", [root("shared", 999, { path: "/shared/stopped", state: "partial", complete: false, scanner: "duc", scanLimit: "time_limit" })])];
+  assert.deepEqual(logic.sharedDirectoryEntries(source, "CHECKPOINTS").map(({ user }) => user.username), ["finished"]);
+  assert.deepEqual(logic.sharedDirectoryEntries(source, "no-match"), []);
+  const entries = logic.sharedDirectoryEntries(source);
+  assert.deepEqual(entries.map(({ user }) => user.username), ["finished", "stopped"]);
+  assert.equal(logic.rootMeasurement(entries[1].root, "allocatedBytes"), null);
+});
+
+test("shared overview disclosures remember toggles without opening matching user-detail folders", () => {
+  const app = fs.readFileSync(path.join(__dirname, "static/assets/app.js"), "utf8");
+  const functions = app.slice(app.indexOf("function storageKey("), app.indexOf("function storageAmount("));
+  const container = () => ({ items: [], contains(item) { return this.items.includes(item); }, querySelectorAll() { return this.items; } });
+  const storageUsersRoot = container(), storageCommonRoot = container(), storageSharedRoot = container();
+  const context = vm.createContext({ storageUsersRoot, storageCommonRoot, storageSharedRoot, storageDisclosureState: new Map(),
+    node: () => ({ dataset: {}, handlers: {}, addEventListener(event, callback) { this.handlers[event] = callback; } }) });
+  vm.runInContext(functions, context);
+  vm.runInContext(`
+    const overviewKey = storageKey("codex-2", "shared", "rustred/campaigns", "shared-overview");
+    const userKey = storageKey("codex-2", "shared", "rustred/campaigns");
+    const overview = storageDisclosure(overviewKey, "storage-directory");
+    storageSharedRoot.items.push(overview);
+    overview.open = true;
+    overview.handlers.toggle();
+    const rebuilt = storageDisclosure(overviewKey, "storage-directory");
+    const userDetails = storageDisclosure(userKey, "storage-directory");
+  `, context);
+  assert.equal(vm.runInContext("rebuilt.open", context), true);
+  assert.equal(vm.runInContext("userDetails.open", context), false);
+  assert.equal(vm.runInContext("overviewKey === userKey", context), false);
+  assert.equal(vm.runInContext("storageDisclosures().includes(overview)", context), true);
+  vm.runInContext(`
+    const more = { name: "show-all" }, sharedSummary = { name: "shared-summary" };
+    storageSharedRoot.items = [];
+    storageSharedRoot.querySelector = (selector) => selector.startsWith("button") ? more : sharedSummary;
+  `, context);
+  assert.equal(vm.runInContext("storageDisclosureFocusTarget(overviewKey, true) === more", context), true);
+  assert.equal(vm.runInContext("storageDisclosureFocusTarget(userKey, false)", context), null);
+  vm.runInContext('storageSharedRoot.querySelector = (selector) => selector === "summary" ? sharedSummary : null', context);
+  assert.equal(vm.runInContext("storageDisclosureFocusTarget(overviewKey, true) === sharedSummary", context), true);
+});
+
 test("unlimited quotas require an explicit null on available accounting, not an unavailable or missing root", () => {
   assert.equal(logic.quotaLimitText(quota("home", 10, { quotaBytes: null, quotaKind: "none" })), "Unlimited");
   for (const value of [null, quota("home", 10, { state: "unavailable", quotaBytes: null }),

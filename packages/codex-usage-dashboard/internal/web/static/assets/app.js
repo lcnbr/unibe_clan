@@ -86,6 +86,7 @@ let historyRequestPending = false;
 let lastStorageSignature = "";
 let lastCleanupSignature = "";
 let lastStorageSearch = "";
+let showAllSharedDirectories = false;
 let storageStatus = null;
 let storageRequestPending = false;
 let storageLastFetchAt = 0;
@@ -1738,8 +1739,22 @@ function connectEvents() {
   });
 }
 
-function storageKey(username, root, path = "") {
-  return JSON.stringify([username, root, path]);
+function storageKey(username, root, path = "", view = "") {
+  return JSON.stringify(view ? [view, username, root, path] : [username, root, path]);
+}
+
+function storageDisclosures() {
+  return [storageUsersRoot, storageCommonRoot, storageSharedRoot]
+    .flatMap((root) => [...root.querySelectorAll("details[data-storage-key]")]);
+}
+
+function sharedDirectoryFocusTarget() {
+  return storageSharedRoot.querySelector("button[data-shared-directory-toggle]") || storageSharedRoot.querySelector("summary");
+}
+
+function storageDisclosureFocusTarget(key, wasShared) {
+  const disclosure = storageDisclosures().find((details) => details.dataset.storageKey === key);
+  return disclosure ? disclosure.querySelector("summary") : wasShared ? sharedDirectoryFocusTarget() : null;
 }
 
 function storageDisclosure(key, className, open = false) {
@@ -1747,7 +1762,7 @@ function storageDisclosure(key, className, open = false) {
   details.dataset.storageKey = key;
   details.open = storageDisclosureState.has(key) ? storageDisclosureState.get(key) : open;
   details.addEventListener("toggle", () => {
-    if (storageUsersRoot.contains(details) || storageCommonRoot.contains(details)) {
+    if (storageUsersRoot.contains(details) || storageCommonRoot.contains(details) || storageSharedRoot.contains(details)) {
       storageDisclosureState.set(key, details.open);
     }
   });
@@ -1901,9 +1916,9 @@ function storageBar(value, total) {
   return bar;
 }
 
-function renderStorageDirectory(user, root, directory, rootBytes, partial, depth = 0) {
+function renderStorageDirectory(user, root, directory, rootBytes, partial, depth = 0, view = "") {
   const children = storageLogic.directories(directory);
-  const key = storageKey(user.username, root.label, directory.path);
+  const key = storageKey(user.username, root.label, directory.path, view);
   const hasChildren = children.length > 0;
   const wrapper = hasChildren ? storageDisclosure(key, "storage-directory") : node("div", "storage-directory storage-leaf");
   const row = node(hasChildren ? "summary" : "div", "storage-directory-row");
@@ -1919,7 +1934,7 @@ function renderStorageDirectory(user, root, directory, rootBytes, partial, depth
     nested.append(node("p", "storage-directory-path", directory.path));
     // The service bounds the tree. Keep a client-side depth cap as well.
     if (depth < 6) {
-      children.forEach((child) => nested.append(renderStorageDirectory(user, root, child, rootBytes, partial, depth + 1)));
+      children.forEach((child) => nested.append(renderStorageDirectory(user, root, child, rootBytes, partial, depth + 1, view)));
     }
     if (directory.childrenTruncated || depth >= 6) {
       nested.append(node("p", "storage-retained-copy", "Largest children shown; additional directories are not retained in this snapshot."));
@@ -1931,15 +1946,19 @@ function renderStorageDirectory(user, root, directory, rootBytes, partial, depth
   return wrapper;
 }
 
-function renderStorageRoot(user, root) {
+function renderStorageRoot(user, root, { view = "", label = titleCase(root.label), open = true, showFreshness = false } = {}) {
   const allocated = storageLogic.rootMeasurement(root, "allocatedBytes");
   const apparent = storageLogic.rootMeasurement(root, "apparentBytes");
   const partial = root.state !== "ok" || root.complete !== true;
-  const key = storageKey(user.username, root.label);
-  const wrapper = storageDisclosure(key, "storage-root", true);
+  const key = storageKey(user.username, root.label, "", view);
+  const wrapper = storageDisclosure(key, "storage-root", open);
   const summary = node("summary", "storage-root-summary");
   const identity = node("span", "storage-root-identity");
-  identity.append(node("span", "storage-root-label", titleCase(root.label)), node("code", "storage-root-path", root.path || "Path unavailable"));
+  identity.append(node("span", "storage-root-label", label), node("code", "storage-root-path", root.path || "Path unavailable"));
+  if (showFreshness) {
+    const indexedUser = { storage: user.storage ? { ...user.storage, roots: [root] } : null };
+    identity.append(renderStorageScanFreshness(indexedUser, { knownRoots: allocated === null ? 0 : 1, partial }));
+  }
   const progressHint = renderStorageProgressHint(root);
   if (progressHint) identity.append(progressHint);
   summary.append(identity, storageMetric("Allocated", allocated, partial), storageMetric("Apparent", apparent, partial));
@@ -1973,7 +1992,7 @@ function renderStorageRoot(user, root) {
     if (scanCopy.length) content.append(node("p", "storage-root-meta", scanCopy.join(" · ")));
     const children = storageLogic.directories(root);
     if (children.length && (!partial || root.scanner === "duc")) {
-      children.forEach((directory) => content.append(renderStorageDirectory(user, root, directory, allocated, partial)));
+      children.forEach((directory) => content.append(renderStorageDirectory(user, root, directory, allocated, partial, 0, view)));
       content.append(node("p", "storage-retained-copy", partial
         ? "Directories ranked by measured size; skipped entries can change this order. Files directly in this root are included in its measured total."
         : "Largest retained directories shown. Files directly in this root are included in its total."));
@@ -1990,10 +2009,10 @@ function renderStorageRoot(user, root) {
 function renderStorageShared() {
   const shared = storageStatus && storageStatus.shared;
   const quota = storageLogic.sharedQuotaRoot(shared);
-  const wrapper = node("section", "storage-user storage-common-card");
-  const summary = node("div", "storage-user-summary");
-  const identity = node("div", "storage-user-identity");
-  identity.append(node("h3", "storage-username", "/shared · host storage"),
+  const wrapper = storageDisclosure(storageKey("host", "shared", "", "dataset"), "storage-user storage-common-card", true);
+  const summary = node("summary", "storage-user-summary");
+  const identity = node("span", "storage-user-identity");
+  identity.append(node("span", "storage-username", "/shared · host storage"),
     node("span", "storage-account", "All users · live ZFS accounting"));
   const stale = storageLogic.quotaIsStale(shared);
   const known = storageLogic.quotaMeasurement(quota, "usedBytes") !== null;
@@ -2006,6 +2025,25 @@ function renderStorageShared() {
     storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")), freshness);
   const content = node("div", "storage-user-content");
   content.append(node("p", "storage-root-meta", "Snapshots cover /shared as a whole and cannot be assigned to individual users. Per-user directory sizes exclude snapshots. Total used also includes child datasets and reservations, when present."));
+  const entries = storageLogic.sharedDirectoryEntries(storageStatus.users, storageSearch.value);
+  const visible = showAllSharedDirectories ? entries : entries.slice(0, 8);
+  const heading = node("div", "storage-breakdown-heading");
+  heading.append(node("h3", "storage-breakdown-title", "Directory breakdown · cached indexes"),
+    node("span", "storage-root-meta", `${visible.length} of ${entries.length} matching shared directories`));
+  content.append(heading);
+  content.append(node("p", "storage-root-meta", "Expand a user directory to browse its largest indexed folders. Configured users only, ranked by cached allocated size; unknown sizes come last. Index dates vary, so these estimates may differ from live ZFS accounting."));
+  visible.forEach(({ user, root }) => content.append(renderStorageRoot(user, root,
+    { view: "shared-overview", label: user.username, open: false, showFreshness: true })));
+  if (!entries.length) content.append(node("p", "storage-empty", storageSearch.value.trim()
+    ? "No shared directories match this user or directory search." : "No users are configured for directory reporting."));
+  if (entries.length > 8) {
+    const more = node("button", "quiet-button", showAllSharedDirectories ? "Show largest 8 directories" : `Show all ${entries.length} directories`);
+    more.type = "button";
+    more.dataset.sharedDirectoryToggle = "true";
+    more.setAttribute("aria-expanded", String(showAllSharedDirectories));
+    more.addEventListener("click", () => { showAllSharedDirectories = !showAllSharedDirectories; renderStorage(true); });
+    content.append(more);
+  }
   wrapper.append(summary, content);
   storageSharedRoot.replaceChildren(wrapper);
 }
@@ -2014,7 +2052,7 @@ function renderStorageCommon() {
   const common = storageStatus && storageStatus.common;
   const quota = storageLogic.commonQuotaRoot(common);
   const root = storageLogic.commonRoot(common);
-  const wrapper = storageDisclosure(storageKey("host", "common"), "storage-user storage-common-card", true);
+  const wrapper = storageDisclosure(storageKey("host", "common", "", "dataset"), "storage-user storage-common-card", true);
   const summary = node("summary", "storage-user-summary");
   const identity = node("span", "storage-user-identity");
   identity.append(node("span", "storage-username", "/common · host storage"),
@@ -2245,13 +2283,15 @@ function renderStorage(force = false) {
   const cleanupSignature = cleanupRenderSignature();
   if (!force && signature === lastStorageSignature && cleanupSignature === lastCleanupSignature &&
     storageSearch.value === lastStorageSearch && Date.now() - storageLastRenderAt < 60000) return;
-  [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")].forEach((details) => {
+  storageDisclosures().forEach((details) => {
     storageDisclosureState.set(details.dataset.storageKey, details.open);
   });
   const focused = document.activeElement;
   const focusedKey = focused && focused.tagName === "SUMMARY" && focused.parentElement
     ? focused.parentElement.dataset.storageKey : null;
   const focusedCleanupUser = focused && focused.dataset ? focused.dataset.cleanupUser : null;
+  const focusedSharedToggle = focused && focused.dataset && focused.dataset.sharedDirectoryToggle === "true";
+  const focusedInShared = focused && storageSharedRoot.contains(focused);
   renderStorageShared();
   renderStorageCommon();
   const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value, storageSort.value);
@@ -2274,9 +2314,11 @@ function renderStorage(force = false) {
     if (progress) storageProgressRenderedStates.set(root.path, progress.state);
   });
   if (focusedKey) {
-    const target = [...storageUsersRoot.querySelectorAll("details[data-storage-key]"), ...storageCommonRoot.querySelectorAll("details[data-storage-key]")]
-      .find((details) => details.dataset.storageKey === focusedKey);
-    if (target) target.querySelector("summary").focus({ preventScroll: true });
+    const target = storageDisclosureFocusTarget(focusedKey, focusedInShared);
+    if (target) target.focus({ preventScroll: true });
+  } else if (focusedSharedToggle) {
+    const target = sharedDirectoryFocusTarget();
+    if (target) target.focus({ preventScroll: true });
   } else if (focusedCleanupUser) {
     const target = Array.from(storageUsersRoot.querySelectorAll("button[data-cleanup-user]"))
       .find((button) => button.dataset.cleanupUser === focusedCleanupUser);

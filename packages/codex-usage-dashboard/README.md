@@ -68,6 +68,15 @@ used already includes snapshots; live dataset usage excludes them. These
 read-only figures refresh with the ZFS collector, and missing observations remain
 unknown rather than zero. The cards do not delete snapshots or change retention.
 
+The `/shared` overview also provides directory drill-down from the existing
+per-user indexes. Expand a user directory to browse the same retained folder
+tree shown in that user's details. The eight largest configured user directories
+appear first; Show all reveals the rest, and the storage search filters this tree.
+Each directory shows its own index freshness; missing indexes remain unknown.
+Expansion and keyboard focus survive refreshes independently of the user-detail
+view. This does not scan `/shared` on demand or combine its cached directory
+estimates into a new filesystem total.
+
 An expandable directory breakdown separately shows allocated-block and
 apparent-byte estimates for the home and `/shared/<username>` roots.
 The breakdown keeps the eight largest sibling directories, up to four visible

@@ -260,6 +260,7 @@
     const term = String(query || "").trim().toLocaleLowerCase();
     if (!term) return true;
     const identity = [user && user.username, user && user.account && user.account.email];
+    if (user && typeof user.username === "string") identity.push(`/home/${user.username}`, `/shared/${user.username}`);
     return identity.some((value) => typeof value === "string" && value.toLocaleLowerCase().includes(term)) ||
       roots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term) || directoryMatches(root, term)) ||
       quotaRoots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term));
@@ -271,6 +272,13 @@
       : (user) => rootMeasurement(roots(user).find((root) => root.label === "shared"), "allocatedBytes");
     return (Array.isArray(users) ? users : []).filter((user) => user && typeof user.username === "string" && matchesUser(user, query))
       .slice().sort((a, b) => largestCompare(a, b, measurement) || naturalCompare(a.username, b.username));
+  }
+
+  function sharedDirectoryEntries(users, query = "") {
+    return (Array.isArray(users) ? users : []).filter((user) => user && typeof user.username === "string" && matchesUser(user, query))
+      .map((user) => ({ user, root: roots(user).find((root) => root.label === "shared" && root.path === `/shared/${user.username}`)
+        || { label: "shared", path: `/shared/${user.username}`, state: "unavailable", complete: false } }))
+      .sort((a, b) => largestCompare(a, b, (entry) => rootMeasurement(entry.root, "allocatedBytes")) || naturalCompare(a.user.username, b.user.username));
   }
 
   function largestDirectory(user) {
@@ -321,6 +329,6 @@
     quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
     barPercent, validSnapshot, tabFromHash, isStale, hasDucIndex, scanMaxAge, indexObservedAt,
     validIndexProgress, indexProgress, formatElapsed, snapshotProgressRoots, storagePollInterval,
-    commonRoot, commonQuotaRoot, sharedQuotaRoot, cleanupUsername,
+    commonRoot, commonQuotaRoot, sharedQuotaRoot, sharedDirectoryEntries, cleanupUsername,
     validCleanupAction, validCleanupSnapshot, cleanupAction, cleanupCooldown, cleanupAvailable, cleanupRequest, cleanupStateText };
 });

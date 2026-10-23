@@ -90,6 +90,9 @@ func Run(ctx context.Context, cfg Config) error {
 			failed = true
 		}
 	}
+	if err := publishSnapshot(bounded, cfg.SocketPath, collectShared(bounded, cfg, queryZFS)); err != nil {
+		failed = true
+	}
 	if failed {
 		return errPublish
 	}
@@ -99,11 +102,21 @@ func Run(ctx context.Context, cfg Config) error {
 // The common query is independent of directory enumeration and never opens
 // /common. Configuration fixes the dataset; input cannot choose properties.
 func collectCommon(ctx context.Context, cfg Config, query zfsQuery) model.CommonFilesystemQuotaSnapshot {
-	root := unavailableRoot("common", "/common", cfg.CommonDataset, "dataset")
-	properties, err := queryBounded(ctx, query, cfg.ZFSBin, cfg.CommonDataset,
+	root := collectDatasetRoot(ctx, cfg, query, "common", cfg.CommonDataset)
+	return model.CommonFilesystemQuotaSnapshot{SchemaVersion: model.FilesystemQuotaSchemaVersion, Scope: "common", ObservedAt: time.Now().UTC(), Roots: []model.FilesystemQuotaRoot{root}}
+}
+
+func collectShared(ctx context.Context, cfg Config, query zfsQuery) model.SharedFilesystemQuotaSnapshot {
+	root := collectDatasetRoot(ctx, cfg, query, "shared", cfg.SharedDataset)
+	return model.SharedFilesystemQuotaSnapshot{SchemaVersion: model.FilesystemQuotaSchemaVersion, Scope: "shared", ObservedAt: time.Now().UTC(), Roots: []model.FilesystemQuotaRoot{root}}
+}
+
+func collectDatasetRoot(ctx context.Context, cfg Config, query zfsQuery, label, dataset string) model.FilesystemQuotaRoot {
+	root := unavailableRoot(label, "/"+label, dataset, "dataset")
+	properties, err := queryBounded(ctx, query, cfg.ZFSBin, dataset,
 		[]string{"referenced", "used", "refquota", "quota", "available", "usedbydataset", "usedbysnapshots", "usedbychildren", "usedbyrefreservation"}, nil)
 	if err == nil {
-		if observed, queryErr := datasetRoot("common", "/common", cfg.CommonDataset, properties); queryErr == nil {
+		if observed, queryErr := datasetRoot(label, "/"+label, dataset, properties); queryErr == nil {
 			// Host storage reports total consumption, separately from the live
 			// dataset. Account homes retain their refquota/referenced semantics.
 			for _, component := range []struct {
@@ -126,7 +139,7 @@ func collectCommon(ctx context.Context, cfg Config, query zfsQuery) model.Common
 			}
 		}
 	}
-	return model.CommonFilesystemQuotaSnapshot{SchemaVersion: model.FilesystemQuotaSchemaVersion, Scope: "common", ObservedAt: time.Now().UTC(), Roots: []model.FilesystemQuotaRoot{root}}
+	return root
 }
 
 type zfsQuery func(context.Context, string, string, []string, *uint32) (map[string]string, error)

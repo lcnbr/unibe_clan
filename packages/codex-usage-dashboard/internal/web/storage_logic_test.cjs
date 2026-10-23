@@ -238,6 +238,23 @@ test("filesystem roots require the supported report version and correct accounti
   assert.equal(logic.quotaRoot({}, "home"), null);
 });
 
+test("shared dataset snapshots are distinct from UID accounting and preserve unknown versus zero", () => {
+  const root = { ...quota("shared", 100), path: "/shared", scope: "dataset", datasetBytes: 80, snapshotBytes: 20 };
+  const shared = { filesystemQuota: { schemaVersion: 1, scope: "shared", observedAt: "2026-10-23T20:00:00Z", roots: [root] } };
+  assert.equal(logic.quotaMeasurement(logic.sharedQuotaRoot(shared), "snapshotBytes"), 20);
+  assert.equal(logic.quotaRoot(shared, "shared"), null);
+  assert.equal(logic.commonQuotaRoot(shared), null);
+  assert.equal(logic.sharedQuotaRoot({ filesystemQuota: quotaReport([quota("shared", 100)]) }), null);
+  assert.equal(logic.sharedQuotaRoot(undefined), null);
+  for (const change of [{ path: "/shared/user" }, { scope: "user" }]) {
+    assert.equal(logic.sharedQuotaRoot({ filesystemQuota: { ...shared.filesystemQuota, roots: [{ ...root, ...change }] } }), null);
+  }
+  assert.equal(logic.quotaMeasurement({ ...root, snapshotBytes: 0 }, "snapshotBytes"), 0);
+  assert.equal(logic.quotaMeasurement({ ...root, snapshotBytes: undefined }, "snapshotBytes"), null);
+  assert.equal(logic.quotaMeasurement({ ...root, state: "unavailable" }, "snapshotBytes"), null);
+  assert.equal(logic.quotaIsStale(shared, Date.parse("2026-10-23T20:06:00Z")), true);
+});
+
 test("unlimited quotas require an explicit null on available accounting, not an unavailable or missing root", () => {
   assert.equal(logic.quotaLimitText(quota("home", 10, { quotaBytes: null, quotaKind: "none" })), "Unlimited");
   for (const value of [null, quota("home", 10, { state: "unavailable", quotaBytes: null }),

@@ -39,6 +39,13 @@ type StorageResponse struct {
 	Demo          bool                 `json:"demo,omitempty"`
 	Users         []StorageUserStatus  `json:"users"`
 	Common        *CommonStorageStatus `json:"common,omitempty"`
+	Shared        *SharedStorageStatus `json:"shared,omitempty"`
+}
+
+type SharedStorageStatus struct {
+	Path            string                               `json:"path"`
+	FilesystemQuota *model.SharedFilesystemQuotaSnapshot `json:"filesystemQuota"`
+	QuotaStale      bool                                 `json:"quotaStale"`
 }
 
 type commonStorageObservation struct {
@@ -175,6 +182,11 @@ func (h *Hub) StorageStatus() StorageResponse {
 		}
 		response.Common = common
 	}
+	if h.sharedFilesystemQuota != nil {
+		copied := cloneSharedFilesystemQuotaSnapshot(h.sharedFilesystemQuota.snapshot)
+		response.Shared = &SharedStorageStatus{Path: "/shared", FilesystemQuota: &copied,
+			QuotaStale: now.Sub(h.sharedFilesystemQuota.seenAt) > filesystemQuotaStaleAfter || now.Sub(copied.ObservedAt) > filesystemQuotaStaleAfter}
+	}
 	return response
 }
 
@@ -293,6 +305,12 @@ func (h *Hub) seedCommonStorageDemo(observedAt time.Time) {
 	used, free := int64(5120*gib), int64(6144*gib)
 	_ = h.ApplyCommonFilesystemQuota(0, model.CommonFilesystemQuotaSnapshot{SchemaVersion: 1, Scope: "common", ObservedAt: observedAt,
 		Roots: []model.FilesystemQuotaRoot{{Label: "common", Path: "/common", State: "ok", Dataset: "demo/common", Scope: "dataset", UsedBytes: &used, AvailableBytes: &free, FilesystemAvailableBytes: &free, QuotaKind: "none"}},
+	})
+	sharedLive, sharedSnapshots := int64(6144*gib), int64(400*gib)
+	sharedUsed := sharedLive + sharedSnapshots
+	_ = h.ApplySharedFilesystemQuota(0, model.SharedFilesystemQuotaSnapshot{SchemaVersion: 1, Scope: "shared", ObservedAt: observedAt,
+		Roots: []model.FilesystemQuotaRoot{{Label: "shared", Path: "/shared", State: "ok", Dataset: "demo/shared", Scope: "dataset", UsedBytes: &sharedUsed,
+			DatasetBytes: &sharedLive, SnapshotBytes: &sharedSnapshots, AvailableBytes: &free, FilesystemAvailableBytes: &free, QuotaKind: "none"}},
 	})
 }
 

@@ -19,6 +19,32 @@ type commonFilesystemQuotaObservation struct {
 	seenAt   time.Time
 }
 
+type sharedFilesystemQuotaObservation struct {
+	snapshot model.SharedFilesystemQuotaSnapshot
+	seenAt   time.Time
+}
+
+func (h *Hub) ApplySharedFilesystemQuota(uid uint32, snapshot model.SharedFilesystemQuotaSnapshot) error {
+	if uid != 0 || snapshot.Validate() != nil {
+		return errors.New("shared dataset accounting requires root and a valid host snapshot")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now().UTC()
+	if snapshot.ObservedAt.After(now.Add(time.Minute)) || snapshot.ObservedAt.Before(now.Add(-24*time.Hour)) {
+		return errors.New("shared filesystem quota timestamp outside allowed range")
+	}
+	if h.sharedFilesystemQuota != nil && snapshot.ObservedAt.Before(h.sharedFilesystemQuota.snapshot.ObservedAt) {
+		return errors.New("out-of-order shared filesystem quota snapshot")
+	}
+	h.sharedFilesystemQuota = &sharedFilesystemQuotaObservation{snapshot: cloneSharedFilesystemQuotaSnapshot(snapshot), seenAt: now}
+	return nil
+}
+
+func cloneSharedFilesystemQuotaSnapshot(snapshot model.SharedFilesystemQuotaSnapshot) model.SharedFilesystemQuotaSnapshot {
+	return model.SharedFilesystemQuotaSnapshot(cloneCommonFilesystemQuotaSnapshot(model.CommonFilesystemQuotaSnapshot(snapshot)))
+}
+
 // ApplyCommonFilesystemQuota is a distinct host stream. It neither creates an
 // inventory account nor permits a directory scanner to overwrite ZFS totals.
 func (h *Hub) ApplyCommonFilesystemQuota(uid uint32, snapshot model.CommonFilesystemQuotaSnapshot) error {

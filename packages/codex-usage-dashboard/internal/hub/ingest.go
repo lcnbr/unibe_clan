@@ -139,6 +139,19 @@ func (s *IngestServer) handle(conn *net.UnixConn) {
 		return
 	}
 	if s.FilesystemQuota {
+		if envelope.Scope == "shared" {
+			var snapshot model.SharedFilesystemQuotaSnapshot
+			if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {
+				writeIngestReply(conn, ingestReply{Error: "invalid_payload"})
+				return
+			}
+			if s.Hub.ApplySharedFilesystemQuota(uid, snapshot) != nil {
+				writeIngestReply(conn, ingestReply{Error: "rejected"})
+				return
+			}
+			writeIngestReply(conn, ingestReply{OK: true})
+			return
+		}
 		if envelope.Scope == "common" {
 			var snapshot model.CommonFilesystemQuotaSnapshot
 			if decoder.Decode(&snapshot) != nil || ensureJSONEOF(decoder) != nil {

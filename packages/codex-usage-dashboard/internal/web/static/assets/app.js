@@ -46,6 +46,7 @@ const capacityPanel = document.getElementById("capacity-panel");
 const storagePanel = document.getElementById("storage-panel");
 const storageUsersRoot = document.getElementById("storage-users");
 const storageCommonRoot = document.getElementById("storage-common");
+const storageSharedRoot = document.getElementById("storage-shared");
 const storageCount = document.getElementById("storage-count");
 const storageSearch = document.getElementById("storage-search");
 const storageSort = document.getElementById("storage-sort");
@@ -1986,6 +1987,29 @@ function renderStorageRoot(user, root) {
   return wrapper;
 }
 
+function renderStorageShared() {
+  const shared = storageStatus && storageStatus.shared;
+  const quota = storageLogic.sharedQuotaRoot(shared);
+  const wrapper = node("section", "storage-user storage-common-card");
+  const summary = node("div", "storage-user-summary");
+  const identity = node("div", "storage-user-identity");
+  identity.append(node("h3", "storage-username", "/shared · host storage"),
+    node("span", "storage-account", "All users · live ZFS accounting"));
+  const stale = storageLogic.quotaIsStale(shared);
+  const known = storageLogic.quotaMeasurement(quota, "usedBytes") !== null;
+  const freshness = node("span", "storage-freshness");
+  freshness.append(node("span", `status-pill${stale || !known ? " warning" : ""}`,
+    !known ? "Awaiting accounting" : stale ? "Stale accounting" : "ZFS accounting"),
+    storageObserved(shared && shared.filesystemQuota && shared.filesystemQuota.observedAt, "No dataset report"));
+  summary.append(identity, storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
+    storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")),
+    storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")), freshness);
+  const content = node("div", "storage-user-content");
+  content.append(node("p", "storage-root-meta", "Snapshots cover /shared as a whole and cannot be assigned to individual users. Per-user directory sizes exclude snapshots. Total used also includes child datasets and reservations, when present."));
+  wrapper.append(summary, content);
+  storageSharedRoot.replaceChildren(wrapper);
+}
+
 function renderStorageCommon() {
   const common = storageStatus && storageStatus.common;
   const quota = storageLogic.commonQuotaRoot(common);
@@ -2004,7 +2028,7 @@ function renderStorageCommon() {
     !known ? "Awaiting accounting" : stale ? "Stale accounting" : "ZFS accounting"),
     storageObserved(common && common.filesystemQuota && common.filesystemQuota.observedAt, "No quota report"));
   summary.append(identity, storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")),
-    storageTextMetric("Dataset quota", storageLogic.quotaLimitText(quota)),
+    storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")),
     storageMetric(storageLogic.quotaUnlimited(quota) ? "Filesystem free" : "Available", storageLogic.quotaFree(quota)), freshness);
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
@@ -2013,7 +2037,7 @@ function renderStorageCommon() {
   content.append(node("p", "storage-root-meta", "Total used includes live dataset data, snapshots, child datasets and unused reservation space. The ZFS components below are authoritative; the cached directory index measures only the accessible live tree and can differ. This is not a per-user quota. Shared filesystem free space is not reserved for this directory and is never added to account totals. No cleanup action is available here."));
   const components = node("div", "storage-quota-metrics");
   components.append(storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
-    storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")));
+    storageTextMetric("Dataset quota", storageLogic.quotaLimitText(quota)));
   for (const [label, field] of [["Child datasets", "childDatasetBytes"], ["Unused reservation", "reservationBytes"]]) {
     const value = storageLogic.quotaMeasurement(quota, field);
     if (value !== null && value > 0) components.append(storageMetric(label, value));
@@ -2228,6 +2252,7 @@ function renderStorage(force = false) {
   const focusedKey = focused && focused.tagName === "SUMMARY" && focused.parentElement
     ? focused.parentElement.dataset.storageKey : null;
   const focusedCleanupUser = focused && focused.dataset ? focused.dataset.cleanupUser : null;
+  renderStorageShared();
   renderStorageCommon();
   const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value, storageSort.value);
   const fragment = document.createDocumentFragment();

@@ -61,6 +61,13 @@ shared, not reserved for the user, and is never added across account rows.
 The ZFS collector is enabled explicitly for itphlies; generic non-ZFS hosts do
 not run it. No quotas, datasets, snapshots or user files are modified.
 
+Host storage cards show snapshot usage for `/shared` and `/common`, independently
+of the user ranking. `/shared` is one dataset: its `usedbysnapshots` is reported
+once for the whole dataset and is never attributed to individual users. Total
+used already includes snapshots; live dataset usage excludes them. These
+read-only figures refresh with the ZFS collector, and missing observations remain
+unknown rather than zero. The cards do not delete snapshots or change retention.
+
 An expandable directory breakdown separately shows allocated-block and
 apparent-byte estimates for the home and `/shared/<username>` roots.
 The breakdown keeps the eight largest sibling directories, up to four visible

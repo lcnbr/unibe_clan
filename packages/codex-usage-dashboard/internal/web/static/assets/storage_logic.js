@@ -130,6 +130,12 @@
       ? report.roots.find((root) => root && root.label === "common" && root.path === "/common" && root.scope === "dataset") || null : null;
   }
 
+  function sharedQuotaRoot(shared) {
+    const report = shared && shared.filesystemQuota;
+    return report && report.schemaVersion === 1 && report.scope === "shared" && Array.isArray(report.roots)
+      ? report.roots.find((root) => root && root.label === "shared" && root.path === "/shared" && root.scope === "dataset") || null : null;
+  }
+
   function cleanupUsername(username) {
     return typeof username === "string" && /^[a-z_][a-z0-9_-]{0,63}$/.test(username);
   }
@@ -315,6 +321,6 @@
     quotaUnlimited, quotaLimitText, quotaFree, quotaIsStale, scanLimitText, directories, selectUsers, largestDirectory,
     barPercent, validSnapshot, tabFromHash, isStale, hasDucIndex, scanMaxAge, indexObservedAt,
     validIndexProgress, indexProgress, formatElapsed, snapshotProgressRoots, storagePollInterval,
-    commonRoot, commonQuotaRoot, cleanupUsername,
+    commonRoot, commonQuotaRoot, sharedQuotaRoot, cleanupUsername,
     validCleanupAction, validCleanupSnapshot, cleanupAction, cleanupCooldown, cleanupAvailable, cleanupRequest, cleanupStateText };
 });

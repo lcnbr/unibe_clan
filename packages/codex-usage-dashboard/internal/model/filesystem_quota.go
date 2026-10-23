@@ -29,8 +29,8 @@ type FilesystemQuotaRoot struct {
 	AvailableBytes           *int64 `json:"availableBytes"`
 	FilesystemAvailableBytes *int64 `json:"filesystemAvailableBytes"`
 	QuotaKind                string `json:"quotaKind"`
-	// Common-only ZFS usage components. Absent on account quota reports and
-	// older common observations; nil means unknown, while zero is observed.
+	// Host dataset ZFS usage components. Absent on account quota reports and
+	// older observations; nil means unknown, while zero is observed.
 	DatasetBytes      *int64 `json:"datasetBytes,omitempty"`
 	SnapshotBytes     *int64 `json:"snapshotBytes,omitempty"`
 	ChildDatasetBytes *int64 `json:"childDatasetBytes,omitempty"`
@@ -87,8 +87,8 @@ func validateFilesystemQuotaRoot(root FilesystemQuotaRoot) error {
 		}
 	}
 	for _, number := range components {
-		if number != nil && (root.Label != "common" || root.Scope != "dataset" || root.State == "unavailable") {
-			return errors.New("filesystem usage components require available common dataset accounting")
+		if number != nil && ((root.Label != "common" && !(root.Label == "shared" && root.Path == "/shared")) || root.Scope != "dataset" || root.State == "unavailable") {
+			return errors.New("filesystem usage components require available host dataset accounting")
 		}
 	}
 	if root.State == "unavailable" {

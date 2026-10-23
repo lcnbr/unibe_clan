@@ -12,7 +12,7 @@ test("dashboard controls and data regions keep unique stable identifiers", () =>
   assert.equal(new Set(ids).size, ids.length);
   for (const id of [
     "capacity-tab", "storage-tab", "capacity-panel", "storage-panel",
-    "accounts", "user-mapping", "timeline", "storage-common", "storage-users",
+    "accounts", "user-mapping", "timeline", "storage-common", "storage-shared", "storage-users",
     "localunitarity-filter", "dummy-user-filter", "sort-mode", "priority-basis",
     "selection-count", "user-mapping-count", "updated-at", "connection-label",
     "timeline-earlier", "timeline-now", "adjustment-detail", "tracking-copy",

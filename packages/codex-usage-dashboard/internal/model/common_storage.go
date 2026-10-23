@@ -22,6 +22,10 @@ type CommonFilesystemQuotaSnapshot struct {
 	Roots         []FilesystemQuotaRoot `json:"roots"`
 }
 
+// SharedFilesystemQuotaSnapshot measures the entire /shared dataset. Snapshot
+// blocks belong to the dataset and must never be assigned to individual users.
+type SharedFilesystemQuotaSnapshot CommonFilesystemQuotaSnapshot
+
 func validCommonObservation(scope string, observedAt time.Time) bool {
 	return scope == "common" && !observedAt.IsZero() && observedAt.Year() >= 2000 && observedAt.Year() <= 3000
 }
@@ -35,12 +39,20 @@ func (s CommonStorageSnapshot) Validate() error {
 }
 
 func (s CommonFilesystemQuotaSnapshot) Validate() error {
-	if s.SchemaVersion != FilesystemQuotaSchemaVersion || !validCommonObservation(s.Scope, s.ObservedAt) || len(s.Roots) != 1 {
-		return errors.New("invalid common filesystem quota scope")
+	return validateHostFilesystemQuota(s.SchemaVersion, s.Scope, s.ObservedAt, s.Roots, "common")
+}
+
+func (s SharedFilesystemQuotaSnapshot) Validate() error {
+	return validateHostFilesystemQuota(s.SchemaVersion, s.Scope, s.ObservedAt, s.Roots, "shared")
+}
+
+func validateHostFilesystemQuota(version int, scope string, observedAt time.Time, roots []FilesystemQuotaRoot, label string) error {
+	if version != FilesystemQuotaSchemaVersion || scope != label || observedAt.IsZero() || observedAt.Year() < 2000 || observedAt.Year() > 3000 || len(roots) != 1 {
+		return errors.New("invalid host filesystem quota scope")
 	}
-	root := s.Roots[0]
-	if root.Label != "common" || root.Path != "/common" || root.Scope != "dataset" || !ValidZFSDataset(root.Dataset) {
-		return errors.New("invalid common filesystem quota root")
+	root := roots[0]
+	if root.Label != label || root.Path != "/"+label || root.Scope != "dataset" || !ValidZFSDataset(root.Dataset) {
+		return errors.New("invalid host filesystem quota root")
 	}
 	return validateFilesystemQuotaRoot(root)
 }

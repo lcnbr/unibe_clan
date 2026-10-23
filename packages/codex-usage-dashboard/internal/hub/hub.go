@@ -111,6 +111,7 @@ type Hub struct {
 	commonStorageUID      *uint32
 	commonStorage         *commonStorageObservation
 	commonFilesystemQuota *commonFilesystemQuotaObservation
+	sharedFilesystemQuota *sharedFilesystemQuotaObservation
 }
 
 func New(identities []Identity, staleAfter time.Duration) (*Hub, error) {

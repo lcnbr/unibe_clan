@@ -120,10 +120,16 @@
           <div class="storage-tools">
             <label class="storage-search-label" for="storage-search">Find user or directory</label>
             <input id="storage-search" class="storage-search" type="search" placeholder="Username, account or path" aria-controls="storage-users" autocomplete="off">
+            <label class="storage-search-label" for="storage-sort">Sort by</label>
+            <select id="storage-sort" class="storage-sort" aria-controls="storage-users">
+              <option value="shared-directory">Shared directory size</option>
+              <option value="shared-owned">Shared user-owned space</option>
+              <option value="home">Home ZFS usage</option>
+            </select>
             <button id="storage-refresh" class="quiet-button" type="button">Refresh</button>
           </div>
         </header>
-        <p id="storage-copy" class="storage-copy">Ranked by home usage. Quota and free space are live ZFS accounting; directory sizes come from cached Duc indexes.</p>
+        <p id="storage-copy" class="storage-copy">Shared directory sizes use cached indexes of <code>/shared/&lt;user&gt;</code>. Shared user-owned space counts files owned by that user anywhere in <code>/shared</code>; it and home usage use live ZFS accounting.</p>
         <div class="storage-view-meta">
           <span id="storage-count">— users</span>
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
@@ -131,7 +137,7 @@
         <details class="dashboard-help">
           <summary>How storage is measured and cleaned</summary>
           <div class="help-content">
-            <p class="storage-scope-copy">Accounts are ranked by authoritative home ZFS usage. Home used, quota and free space come from filesystem accounting, independently of cached Duc directory indexes.</p>
+            <p class="storage-scope-copy">Choose shared directory size, shared user-owned space or home usage to rank accounts. Missing measurements sort last. Home used, quota and free space come from filesystem accounting, independently of cached Duc directory indexes.</p>
             <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Background Duc indexes measure <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Completed indexes with skipped entries are lower bounds, not quota totals. Interrupted scans keep the previous index; missing indexes are unknown. Refreshing only reads cached reports.</p>
             <p class="storage-scope-copy">Indexing progress shows its phase, elapsed time and available metadata counters. The total work is unknown, so the activity bar has no percentage or estimated finish time. Waiting means a future background retry, not an active scan. Recent progress refreshes every 5 seconds while this tab is visible.</p>
             <p class="storage-scope-copy">Each user's safe cleanup button prunes unused uv cache entries only. Cached project environments may be recreated later; project files, local virtual environments, build targets and history are untouched. Busy caches are skipped without stopping apps. Cleanup requires confirmation and is disabled in previews.</p>

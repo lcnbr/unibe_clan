@@ -259,9 +259,12 @@
       quotaRoots(user).some((root) => String(root.path || "").toLocaleLowerCase().includes(term));
   }
 
-  function selectUsers(users, query) {
+  function selectUsers(users, query, sortBy = "shared-directory") {
+    const measurement = sortBy === "home" || sortBy === "shared-owned"
+      ? (user) => quotaMeasurement(quotaRoot(user, sortBy === "home" ? "home" : "shared"), "usedBytes")
+      : (user) => rootMeasurement(roots(user).find((root) => root.label === "shared"), "allocatedBytes");
     return (Array.isArray(users) ? users : []).filter((user) => user && typeof user.username === "string" && matchesUser(user, query))
-      .slice().sort((a, b) => largestCompare(a, b, (user) => quotaMeasurement(quotaRoot(user, "home"), "usedBytes")) || naturalCompare(a.username, b.username));
+      .slice().sort((a, b) => largestCompare(a, b, measurement) || naturalCompare(a.username, b.username));
   }
 
   function largestDirectory(user) {

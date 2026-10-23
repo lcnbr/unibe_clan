@@ -197,7 +197,7 @@ test("users include anchors and signed-out accounts and sort home ZFS usage firs
   const source = [user("codex-10", [root("home", 500)], { filesystemQuota: quotaReport([quota("home", 5)]) }), { username: "no-scan" },
     user("codex-dummy-0", [root("home", 1)], { role: "anchor", filesystemQuota: quotaReport([quota("home", 100)]) }),
     user("codex-2", [root("home", 10)], { filesystemQuota: quotaReport([quota("home", 5)]) })];
-  assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["codex-dummy-0", "codex-2", "codex-10", "no-scan"]);
+  assert.deepEqual(logic.selectUsers(source, "", "home").map((item) => item.username), ["codex-dummy-0", "codex-2", "codex-10", "no-scan"]);
   assert.equal(source[0].username, "codex-10");
 });
 
@@ -205,7 +205,27 @@ test("sorting never substitutes partial scans or adds shared user space to home 
   const source = [user("no-quota", [root("home", 1000000)]),
     user("largest-shared", [root("home", 1000)], { filesystemQuota: quotaReport([quota("home", 10), quota("shared", 1000000)]) }),
     user("largest-home", [], { filesystemQuota: quotaReport([quota("home", 20)]) })];
-  assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["largest-home", "largest-shared", "no-quota"]);
+  assert.deepEqual(logic.selectUsers(source, "", "home").map((item) => item.username), ["largest-home", "largest-shared", "no-quota"]);
+});
+
+test("shared directory sorting keeps directory measurements separate from UID ownership and home usage", () => {
+  const source = [user("owned", [root("shared", 10)], { filesystemQuota: quotaReport([quota("shared", 1000)]) }),
+    user("directory", [root("shared", 100)], { filesystemQuota: quotaReport([quota("shared", 1)]) }),
+    user("empty", [root("shared", 0)]),
+    user("unknown", [root("shared", 999, { state: "unavailable" })], { filesystemQuota: quotaReport([quota("home", 9999)]) })];
+  assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["directory", "owned", "empty", "unknown"]);
+  assert.deepEqual(logic.selectUsers(source, "", "shared-owned").map((item) => item.username), ["owned", "directory", "empty", "unknown"]);
+  assert.deepEqual(logic.selectUsers(source, "directory", "shared-directory").map((item) => item.username), ["directory"]);
+  assert.deepEqual(logic.selectUsers(source, "", "invalid").map((item) => item.username), ["directory", "owned", "empty", "unknown"]);
+  assert.equal(source[0].username, "owned", "sorting does not mutate incoming snapshots");
+});
+
+test("shared ranking includes completed lower bounds but never unfinished index prefixes", () => {
+  const source = [user("unfinished", [root("shared", 9999, { scanner: "duc", state: "partial", complete: false })]),
+    user("user-10", [root("shared", 10)]), user("user-2", [root("shared", 10)]),
+    user("lower-bound", [root("shared", 20, { scanner: "duc", state: "partial", complete: false,
+      indexedAt: "2026-10-23T12:00:00Z", skippedEntries: 1 })])];
+  assert.deepEqual(logic.selectUsers(source).map((item) => item.username), ["lower-bound", "user-2", "user-10", "unfinished"]);
 });
 
 test("filesystem roots require the supported report version and correct accounting scope", () => {
@@ -339,7 +359,7 @@ test("Storage UI navigation and readonly fetch are explicit in the shipped asset
   assert.match(app, /window\.setInterval\(pollStorage, 5000\)/);
   assert.match(app, /!user\.storage \? "Awaiting index" : totals\.knownRoots === 0 \? "Index unavailable"/);
   assert.match(app, /storageMetric\("Home ZFS used", storageLogic\.quotaMeasurement\(homeQuota, "usedBytes"\)\)/);
-  assert.match(app, /storageLogic\.quotaUnlimited\(homeQuota\) \? "Filesystem free" : "Home free"/);
+  assert.match(app, /storageLogic\.quotaUnlimited\(root\) \? "Filesystem free" : "Available"/);
   assert.match(app, /Largest indexed directory/);
   assert.match(app, /Complete cached index/);
   assert.doesNotMatch(app, /Largest measured directory/);

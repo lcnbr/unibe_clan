@@ -41,8 +41,12 @@ views are not drawn until opened. Date and number formatters are reused.
 
 ### Storage
 
-Each row is ranked by authoritative home ZFS usage and shows used space, the
-home quota and currently available space. A dedicated read-only ZFS collector
+Rows default to largest `/shared/<username>` directory first, using the cached
+allocated-block estimate with its index date and a stale or partial indication.
+The summary shows shared directory size, shared user-owned space and home ZFS
+usage. The sort control can rank by any of these three independent measurements;
+unknown values sort last. Expand a user for home quota, available space and the
+directory breakdown. A dedicated read-only ZFS collector
 refreshes this accounting about once a minute; it does not walk directories.
 Home accounting uses `referenced` against `refquota`, or `used` against `quota`
 when there is no reference quota. Available space is the actual ZFS `available`

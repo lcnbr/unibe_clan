@@ -48,6 +48,7 @@ const storageUsersRoot = document.getElementById("storage-users");
 const storageCommonRoot = document.getElementById("storage-common");
 const storageCount = document.getElementById("storage-count");
 const storageSearch = document.getElementById("storage-search");
+const storageSort = document.getElementById("storage-sort");
 const storageRefresh = document.getElementById("storage-refresh");
 const storageRequestStatus = document.getElementById("storage-request-status");
 const storageDemoBanner = document.getElementById("storage-demo-banner");
@@ -2160,7 +2161,14 @@ function pollCleanup() {
 function renderStorageUser(user) {
   const totals = storageLogic.userTotals(user);
   const homeQuota = storageLogic.quotaRoot(user, "home");
-  const quotaKnown = storageLogic.quotaMeasurement(homeQuota, "usedBytes") !== null;
+  const sharedQuota = storageLogic.quotaRoot(user, "shared");
+  const sharedRoot = storageLogic.roots(user).find((root) => root.label === "shared");
+  const sharedBytes = storageLogic.rootMeasurement(sharedRoot, "allocatedBytes");
+  const sharedMetric = storageMetric("Shared directory", sharedBytes, sharedRoot && sharedRoot.state === "partial");
+  const sharedIndexStale = storageLogic.isStale({ storage: { ...user.storage, roots: sharedRoot ? [sharedRoot] : [] } });
+  sharedMetric.append(node("span", "storage-observed", sharedBytes === null ? "No completed index" : sharedIndexStale ? "Stale index" : "Cached index"));
+  if (sharedBytes !== null) sharedMetric.append(storageObserved(sharedRoot.scanner === "duc" ? sharedRoot.indexedAt : user.storage.observedAt, "Index date unavailable"));
+  const quotaKnown = [homeQuota, sharedQuota].some((root) => storageLogic.quotaMeasurement(root, "usedBytes") !== null);
   const quotaStale = storageLogic.quotaIsStale(user);
   const wrapper = storageDisclosure(storageKey(user.username, "user"), "storage-user");
   const summary = node("summary", "storage-user-summary");
@@ -2181,9 +2189,9 @@ function renderStorageUser(user) {
   const badgeText = !user.filesystemQuota ? "Awaiting quota" : !quotaKnown ? "Quota unavailable" : quotaStale ? "Stale quota" : "ZFS accounting";
   freshness.append(node("span", `status-pill${quotaStale || !quotaKnown ? " warning" : ""}`, badgeText),
     storageObserved(user.filesystemQuota && user.filesystemQuota.observedAt, "No quota report"));
-  summary.append(identity, storageMetric("Home ZFS used", storageLogic.quotaMeasurement(homeQuota, "usedBytes")),
-    storageTextMetric("Home quota", storageLogic.quotaLimitText(homeQuota)),
-    storageMetric(storageLogic.quotaUnlimited(homeQuota) ? "Filesystem free" : "Home free", storageLogic.quotaFree(homeQuota)), freshness);
+  summary.append(identity, sharedMetric,
+    storageMetric("Shared user-owned", storageLogic.quotaMeasurement(sharedQuota, "usedBytes")),
+    storageMetric("Home ZFS used", storageLogic.quotaMeasurement(homeQuota, "usedBytes")), freshness);
   wrapper.append(summary);
   const content = node("div", "storage-user-content");
   if (user.role === "anchor") content.append(node("p", "storage-root-meta", "Tracker-only account"));
@@ -2221,14 +2229,15 @@ function renderStorage(force = false) {
     ? focused.parentElement.dataset.storageKey : null;
   const focusedCleanupUser = focused && focused.dataset ? focused.dataset.cleanupUser : null;
   renderStorageCommon();
-  const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value);
+  const users = storageLogic.selectUsers(storageStatus.users, storageSearch.value, storageSort.value);
   const fragment = document.createDocumentFragment();
   users.forEach((user) => fragment.append(renderStorageUser(user)));
   if (!users.length) fragment.append(node("p", "storage-empty", storageSearch.value.trim()
     ? "No users match this username, account or directory." : "No users are configured for storage reporting."));
   storageUsersRoot.replaceChildren(fragment);
   const total = storageLogic.selectUsers(storageStatus.users, "").length;
-  storageCount.textContent = storageSearch.value.trim() ? `${users.length} of ${total} users` : `${total} users · largest home ZFS usage first`;
+  const sortLabel = { "shared-directory": "shared directories", "shared-owned": "shared user-owned usage", home: "home ZFS usage" }[storageSort.value] || "shared directories";
+  storageCount.textContent = `${storageSearch.value.trim() ? `${users.length} of ${total}` : total} users · largest ${sortLabel} first`;
   storageDemoBanner.hidden = !storageStatus.demo;
   storageLastRenderAt = Date.now();
   lastStorageSignature = signature;
@@ -2345,6 +2354,7 @@ function setDashboardTab(tab, updateHash = false) {
   });
 });
 storageSearch.addEventListener("input", renderStorage);
+storageSort.addEventListener("change", () => renderStorage(true));
 storageRefresh.addEventListener("click", fetchStorage);
 window.addEventListener("hashchange", () => setDashboardTab(storageLogic.tabFromHash(window.location.hash)));
 document.addEventListener("visibilitychange", () => {

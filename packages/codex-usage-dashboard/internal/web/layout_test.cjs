@@ -16,7 +16,7 @@ test("dashboard controls and data regions keep unique stable identifiers", () =>
     "localunitarity-filter", "dummy-user-filter", "sort-mode", "priority-basis",
     "selection-count", "user-mapping-count", "updated-at", "connection-label",
     "timeline-earlier", "timeline-now", "adjustment-detail", "tracking-copy",
-    "storage-search", "storage-refresh", "storage-count", "storage-request-status",
+    "storage-search", "storage-sort", "storage-refresh", "storage-count", "storage-request-status",
     "usage-credits-copy", "storage-copy", "storage-footer", "screen-reader-status",
   ]) {
     assert.ok(ids.includes(id), `${id} remains available`);

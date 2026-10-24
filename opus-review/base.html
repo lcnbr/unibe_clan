@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mobile type sizes</title>
+<style>
+@font-face{font-family:ChoiceMono;src:url(/tmp/clan-shared-storage-20261023/opus-review/f400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:ChoiceMono;src:url(/tmp/clan-shared-storage-20261023/opus-review/f500.woff2) format("woff2");font-weight:500;font-display:swap}
+html,body{margin:0;background:transparent}*{box-sizing:border-box}
+#mobile-type-choices{font:13px/1.45 system-ui,sans-serif;color:var(--foreground,#ddd)}
+.type-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;max-width:390px;margin:0 auto 10px}
+.type-option{font:inherit;color:inherit;background:transparent;border:1px solid var(--border,#777);border-radius:6px;padding:8px 5px;min-height:52px;cursor:pointer}
+.type-option[aria-pressed=true]{background:var(--secondary,#ddd);border-color:var(--foreground,#222)}
+.type-option strong{display:block;font-size:13px;font-weight:500}
+.type-option small{display:block;font-size:12px;color:var(--muted-foreground,#888);margin-top:2px}
+.type-legend{max-width:390px;margin:0 auto 12px;text-align:center;font-size:12px;color:var(--muted-foreground,#888);min-height:18px}
+.type-phone{
+ --type-bg:#181c1c;--type-text:#d8e0d9;--type-muted:#9caaa0;--type-rule:#46534c;--type-accent:#b3d4a0;--type-inverse:#182019;--type-link:#8acbd0;
+ --type-data:13px;--type-quota:16px;--type-total:15px;--type-label:12px;--type-heading:13px;
+ width:100%;max-width:390px;margin:auto;padding:16px;border-radius:var(--radius,12px);background:var(--type-bg);color:var(--type-text);font:400 var(--type-data)/1.4 ChoiceMono,monospace;font-variant-numeric:tabular-nums;min-width:0;color-scheme:dark;
+}
+.type-phone button{font-family:inherit;cursor:pointer}
+.type-phone :focus-visible{outline:2px solid var(--type-link);outline-offset:2px}
+.type-masthead{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--type-rule);padding-bottom:13px;margin-bottom:20px;min-height:36px}
+.type-brand{font-size:var(--type-heading);font-weight:500;letter-spacing:-.3px;white-space:nowrap}
+.type-brand::before{content:'▰ ';color:var(--type-accent)}
+.type-preview-label{font-size:11px;color:var(--type-muted)}
+.type-panel{min-width:0;margin:0 0 20px;padding:0 8px 7px;border:1px solid var(--type-rule)}
+.type-panel legend{color:var(--type-accent);font-size:var(--type-label);padding:0 6px;margin-left:0}
+.type-account{min-width:0;padding:10px 4px;border-bottom:1px solid var(--type-rule);min-height:114px;display:grid;grid-template-columns:minmax(0,.6fr) minmax(0,1.8fr) minmax(0,1.2fr) minmax(0,.5fr) minmax(0,.7fr);column-gap:6px;row-gap:8px;align-content:center}
+.type-account:last-child{border-bottom:0}
+.type-account[data-selected=true]{background:var(--type-accent);color:var(--type-inverse)}
+.type-account-name{grid-column:1/4;grid-row:1;min-width:0;align-self:center}
+.type-account-name button{display:flex;align-items:center;gap:4px;min-height:44px;min-width:0;width:100%;font-size:var(--type-data);font-weight:500;text-align:left;color:inherit;border:0;background:transparent;padding:0;overflow-wrap:anywhere}
+.type-cursor{width:1ch;flex-shrink:0;opacity:0;font-weight:400}.type-account[data-selected=true] .type-cursor{opacity:1}
+.type-quota{grid-column:4/6;grid-row:1;text-align:right;min-width:0;align-self:center}
+.type-percent{display:block;font-size:var(--type-quota);font-weight:500;line-height:1.4;white-space:nowrap}
+.type-reset{display:block;font-size:var(--type-label);margin-top:1px;white-space:nowrap}
+.type-metric{grid-row:2;min-width:0;align-self:start}
+.type-metric:nth-of-type(3){grid-column:1}.type-metric:nth-of-type(4){grid-column:2}.type-metric:nth-of-type(5){grid-column:3}.type-metric:nth-of-type(6){grid-column:4}.type-metric:nth-of-type(7){grid-column:5}
+.type-metric-label{display:block;font-size:var(--type-label);color:var(--type-muted);margin-bottom:3px}
+.type-account[data-selected=true] .type-metric-label{color:inherit;opacity:.8}
+.type-metric-value{font-size:var(--type-data);white-space:nowrap}
+.type-dataset{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr) minmax(0,.85fr);gap:5px;padding:12px 0 14px;margin:0;border-bottom:1px solid var(--type-rule)}
+.type-dataset dt{font-size:var(--type-label);color:var(--type-muted);white-space:nowrap}
+.type-dataset dd{margin:5px 0 0;font-size:var(--type-total);line-height:1.4;white-space:nowrap}
+.type-dir-head,.type-dir-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
+.type-dir-head{font-size:var(--type-label);color:var(--type-muted);padding:10px 0 2px}
+.type-dir-row{min-height:44px;font-size:var(--type-data)}
+.type-dir-row span:first-child{color:var(--type-link)}
+.type-dir-head span:last-child,.type-dir-row span:last-child{text-align:right}
+.type-foot{font-size:11px;color:var(--type-muted);display:flex;justify-content:space-between;gap:10px}
+.type-foot span:first-child{white-space:nowrap}
+@media(max-width:350px){.type-options{gap:5px}.type-option strong{font-size:12px}.type-legend{font-size:11px}.type-preview-label{display:none}}
+</style>
+</head>
+<body>
+<div id="mobile-type-choices">
+ <div class="type-options" aria-label="Mobile text size choices">
+  <button type="button" class="type-option" data-type-choice="compact" aria-pressed="false"><strong>Compact</strong><small>12px row text</small></button>
+  <button type="button" class="type-option" data-type-choice="balanced" aria-pressed="true"><strong>Balanced</strong><small>13px row text</small></button>
+  <button type="button" class="type-option" data-type-choice="current" aria-pressed="false"><strong>Current</strong><small>14px row text</small></button>
+ </div>
+ <p class="type-legend" id="type-size-legend" aria-live="polite">Values 13px · quota 16px · storage totals 15px</p>
+ <div class="type-phone" aria-label="Phone dashboard typography preview">
+  <header class="type-masthead"><span class="type-brand">capacity &amp; storage</span><span class="type-preview-label">preview</span></header>
+  <fieldset class="type-panel"><legend>accounts / comparison</legend>
+   <div class="type-account" data-selected="false">
+    <div class="type-account-name"><button type="button" data-preview-account="main" aria-pressed="false"><span class="type-cursor" aria-hidden="true">›</span>localunitarity</button></div>
+    <div class="type-quota"><span class="type-percent">57%</span><span class="type-reset">6d05h</span></div>
+    <div class="type-metric"><span class="type-metric-label">rc</span><span class="type-metric-value">0</span></div>
+    <div class="type-metric"><span class="type-metric-label">cr</span><span class="type-metric-value">0</span></div>
+    <div class="type-metric"><span class="type-metric-label">tok</span><span class="type-metric-value">53.7B</span></div>
+    <div class="type-metric"><span class="type-metric-label">u</span><span class="type-metric-value">2</span></div>
+    <div class="type-metric"><span class="type-metric-label">ch</span><span class="type-metric-value">6</span></div>
+   </div>
+   <div class="type-account" data-selected="true">
+    <div class="type-account-name"><button type="button" data-preview-account="plus1" aria-pressed="true"><span class="type-cursor" aria-hidden="true">›</span>localunitarity+1</button></div>
+    <div class="type-quota"><span class="type-percent">63%</span><span class="type-reset">6d04h</span></div>
+    <div class="type-metric"><span class="type-metric-label">rc</span><span class="type-metric-value">0</span></div>
+    <div class="type-metric"><span class="type-metric-label">cr</span><span class="type-metric-value">6,207.41</span></div>
+    <div class="type-metric"><span class="type-metric-label">tok</span><span class="type-metric-value">48.7B</span></div>
+    <div class="type-metric"><span class="type-metric-label">u</span><span class="type-metric-value">3</span></div>
+    <div class="type-metric"><span class="type-metric-label">ch</span><span class="type-metric-value">?</span></div>
+   </div>
+  </fieldset>
+  <fieldset class="type-panel"><legend>dataset /shared</legend>
+   <dl class="type-dataset"><div><dt>Live data</dt><dd>6.9 TiB</dd></div><div><dt>Snapshots</dt><dd>100.1 GiB</dd></div><div><dt>Available</dt><dd>3 TiB</dd></div></dl>
+   <div class="type-dir-head"><span>Directory</span><span>Allocated</span></div>
+   <div class="type-dir-row"><span>› codex-2/</span><span>4.8 TiB</span></div>
+  </fieldset>
+  <footer class="type-foot"><span>JetBrains Mono</span><span>sample data · 44px targets</span></footer>
+ </div>
+</div>
+<script type="text/plain" id="type-font-license">Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+</script>
+<script>
+(()=>{
+ const root=document.getElementById('mobile-type-choices'),phone=root.querySelector('.type-phone');
+ const sizes={compact:{data:12,quota:14,total:14,label:11,heading:13},balanced:{data:13,quota:16,total:15,label:12,heading:13},current:{data:14,quota:18,total:16,label:12,heading:14}};
+ function show(name,save=false){
+  if(!sizes[name])name='balanced';const p=sizes[name];
+  for(const key of ['data','quota','total','label','heading'])phone.style.setProperty('--type-'+key,p[key]+'px');
+  root.querySelectorAll('[data-type-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.typeChoice===name)));
+  root.querySelector('#type-size-legend').textContent='Values '+p.data+'px · quota '+p.quota+'px · storage totals '+p.total+'px';
+  if(save&&globalThis.openai?.setWidgetState)globalThis.openai.setWidgetState({modelContent:{typeChoice:name,rowText:p.data,quotaText:p.quota,storageTotals:p.total}}).catch(()=>{});
+ }
+ root.querySelectorAll('[data-type-choice]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.typeChoice,true)));
+ root.querySelectorAll('[data-preview-account]').forEach(b=>b.addEventListener('click',()=>{root.querySelectorAll('[data-preview-account]').forEach(button=>{const selected=button===b;button.setAttribute('aria-pressed',String(selected));button.closest('.type-account').dataset.selected=String(selected);});}));
+ show(globalThis.openai?.widgetState?.modelContent?.typeChoice||'balanced');
+ document.fonts.ready.then(()=>console.log('Type choices ready '+JSON.stringify({width:innerWidth,overflow:document.documentElement.scrollWidth>innerWidth,fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family)})));
+})();
+</script>
+</body>
+</html>

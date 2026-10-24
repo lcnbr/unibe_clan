@@ -60,6 +60,7 @@
         modules.tailscale = import ./service-modules/tailscale.nix;
         modules.amp-runner = import ./service-modules/amp-runner.nix;
         modules.nixci-cache = import ./service-modules/nixci-cache.nix;
+        modules.cargo-dyndrv-store = import ./service-modules/cargo-dyndrv-store.nix;
         modules.codex-usage-dashboard = import ./service-modules/codex-usage-dashboard.nix {
           inherit inputs;
         };
@@ -82,6 +83,14 @@
             input = "self";
           };
           roles.host.machines.itphlies = { };
+        };
+
+        inventory.instances.cargo-dyndrv-store = {
+          module = {
+            name = "cargo-dyndrv-store";
+            input = "self";
+          };
+          roles.default.machines.itphlies = {};
         };
 
         inventory.instances.nixci-cache = {

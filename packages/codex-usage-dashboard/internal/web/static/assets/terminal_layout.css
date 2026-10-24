@@ -21,6 +21,15 @@
 .account-usage-help { margin-top: 10px; }
 .account-email-mobile, .account-row-reset { display: none; }
 .usage-credits-compact, .account-inspector-row, .account-mobile-note { display: none; }
+.quota-left-label { display: none; }
+.account-inspector-balance { margin: 0 0 8px; color: var(--muted); }
+.account-inspector-balance strong { color: var(--text); font-weight: 400; }
+.account-inspector-advanced { margin-top: 8px; }
+.account-inspector-advanced > summary { min-height: 32px; display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; list-style: none; }
+.account-inspector-advanced > summary::-webkit-details-marker { display: none; }
+.account-inspector-advanced > summary::before { content: "›"; display: inline-block; width: 1ch; }
+.account-inspector-advanced[open] > summary::before { transform: rotate(90deg); }
+.account-inspector-advanced-content { padding-top: 8px; }
 .account-activity-tasks { grid-column: 1 / -1; min-width: 0; padding-left: 2ch; }
 .account-table tbody tr[data-selected="true"] :is(.quota-display, .quota-character-meter, .quota-percent, .unknown, .usage-credits-value, .unavailable-value) { color: var(--selected-text); }
 .account-table tbody tr[data-selected="true"]:hover :is(th, td) { color: var(--selected-text); background: var(--selected); }
@@ -72,17 +81,18 @@
   .account-table thead { display: none; }
   .account-table { font-size: 13px; }
   .account-table tbody tr { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, .75fr) minmax(0, .75fr); gap: 4px 6px; padding: 8px 6px; min-height: 98px; }
-  .account-table tbody .account-identity { grid-column: 1 / 4; grid-row: 1; }
+  .account-table tbody .account-identity { grid-column: 1 / 3; grid-row: 1; }
   .account-email-desktop { display: none; }
   .account-email-mobile { display: inline; }
   .account-identity .identity-copy { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
   .account-select-button { grid-column: 1; grid-row: 1 / 3; min-height: 44px; gap: 4px; padding: 0; align-items: center; font-size: 13px; line-height: 1.4; font-weight: 500; }
   .account-select-button::before { opacity: 1; }
   .account-select-button[aria-expanded="true"]::before { transform: rotate(90deg); }
-  .account-table tbody tr td.remaining-cell { grid-column: 4; grid-row: 1; text-align: right; align-self: center; justify-self: stretch; padding-top: 0; }
+  .account-table tbody tr td.remaining-cell { grid-column: 3 / 5; grid-row: 1; text-align: right; align-self: center; justify-self: stretch; padding-top: 0; }
   .account-table tbody tr td.reset-cell[data-label] { display: none; }
   .account-table tbody tr td.remaining-cell[data-label]::before { display: none; }
-  .account-table tbody .remaining-cell .quota-display { display: grid; grid-template-columns: 4ch; justify-content: end; gap: 0; font-size: 16px; }
+  .account-table tbody .remaining-cell .quota-display { display: grid; grid-template-columns: auto auto; justify-content: end; align-items: baseline; gap: 4px; font-size: 16px; }
+  .quota-left-label { display: inline; font-size: 11px; font-weight: 400; }
   .quota-percent { font-size: inherit; font-weight: 500; line-height: 1.4; }
   .quota-character-meter { display: none; }
   .account-row-reset { display: block; margin-top: 1px; font-size: 11px; color: inherit; text-align: right; line-height: 1.4; }
@@ -100,12 +110,14 @@
   .account-table .account-identity .identity-copy:has(.status-pill, .anchor-health, .source-conflict) .account-select-button { padding-bottom: 16px; }
   .account-inspector-home { display: none; }
   .account-table tbody tr.account-inspector-row { display: block; min-height: 0; padding: 0 6px 10px; }
-  .account-table .account-inspector-cell { width: 100%; }
+  .account-table .account-inspector-cell { display: block; width: 100%; min-width: 0; }
   .account-inspector-cell .account-inspector { margin: 0; padding: 10px 0 0; border: 0; }
-  .account-inspector-cell .account-inspector-header { margin: 0 0 10px; }
+  .account-inspector-cell #account-inspector > .account-inspector-header { display: none; margin: 0; padding: 0; }
   .account-inspector-cell .account-inspector-header h2 { padding: 0; background: transparent; font-size: 12px; }
   .account-inspector-cell .account-inspector-notes { font-size: 12px; }
   .account-inspector-cell .account-activity-user { font-size: 13px; }
+  .account-inspector-advanced > summary { min-height: 44px; font-size: 12px; }
+  .account-inspector-balance { font-size: 13px; }
   .account-mobile-note { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 11px; line-height: 1.4; }
   .account-table tfoot { margin-top: 0; padding-top: 6px; }
   .account-table tfoot tr { padding: 8px 6px; font-size: 13px; }
@@ -114,12 +126,14 @@
   .account-inspector-meta { gap: 6px 12px; font-size: 13px; line-height: 1.5; }
   .section-disclosure.dashboard-section { margin-top: 32px; }
   .account-inspector-notes { font-size: 13px; line-height: 1.5; }
-  .account-activity-row { grid-template-columns: minmax(0, 1fr) 8ch; gap: 5px 8px; padding: 10px 0; font-size: 13px; }
+  .account-activity-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding: 4px 0; font-size: 13px; }
   .account-activity-user { grid-column: 1; grid-row: 1; font-size: 14px; }
   .account-activity-count { grid-column: 2; grid-row: 1; }
   .account-activity-source { grid-column: 1; grid-row: 2; font-size: 12px; }
   .account-activity-links { grid-column: 1 / -1; text-align: left; font-size: 12px; }
-  .account-activity-tasks { padding-left: 0; }
+  .account-activity-tasks { grid-column: 2; grid-row: 1; padding-left: 0; }
+  .account-activity-tasks .cell-disclosure > summary { white-space: nowrap; }
+  .account-activity-row:has(.cell-disclosure[open]) .account-activity-tasks { grid-column: 1 / -1; grid-row: 2; }
   .quiet-button, .dashboard-help > summary, .section-disclosure > summary, .cell-disclosure > summary { min-height: 44px; font-size: 13px; }
   .help-content, .storage-copy, .storage-scope-copy, .storage-root-meta, .storage-retained-copy, .storage-empty, .storage-browser-note, .storage-browser-meta { font-size: 13px; line-height: 1.5; }
   .page-shell > footer, .storage-view-meta { font-size: 12px; line-height: 1.5; }

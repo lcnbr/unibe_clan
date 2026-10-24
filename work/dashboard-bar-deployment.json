@@ -1,0 +1,20 @@
+{
+  "deployedAt": "2026-10-24T15:46:30.710Z",
+  "sourceChange": "spzpnskl",
+  "package": "/nix/store/v18n6k2g14vg8wp6wjnwq5spf665kv32-codex-usage-dashboard-0.1.0",
+  "system": "/nix/store/fyn40ynqwgngpmxx6y0dgdq4379plysr-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "previousSystem": "/nix/store/03z8zr1ygsfz434mcmfybm79v324jvhh-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "change": "Full-width 3px remaining-quota bars in compact mobile account rows. Unknown quotas omit the bar, zero stays empty, selection and warning colors retain contrast. Desktop keeps existing character meters.",
+  "checks": {
+    "nodeTests": 126,
+    "goTests": "Passed package checks",
+    "review": "No actionable findings",
+    "widths": [
+      320,
+      390,
+      1280
+    ],
+    "live": "Aligned visible 3px bars match displayed remaining percentages; no overflow; assets match reviewed source"
+  },
+  "artifacts": "/tmp/dashboard-bar-deployment/"
+}

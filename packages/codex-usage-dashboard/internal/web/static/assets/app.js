@@ -960,6 +960,18 @@ function renderAccountSummary(accounts) {
 
     labelTableRow(row, ACCOUNT_SORT_COLUMNS);
     Array.from(row.children).forEach((cell, index) => { cell.dataset.shortLabel = ["Account", "left", "reset", "rc", "credits", "tokens", "users", "chats"][index]; });
+    if (remaining !== null) {
+      const presentation = accountLogic.remainingQuotaMeter(remaining, usage && usage.usedPercent);
+      const barCell = node("td", "quota-mobile-meter-cell");
+      barCell.colSpan = ACCOUNT_SORT_COLUMNS.length;
+      barCell.setAttribute("aria-hidden", "true");
+      const track = node("span", `quota-mobile-meter ${presentation.state || ""}`.trim());
+      const fill = node("span", "quota-mobile-meter-fill");
+      fill.style.width = `${presentation.remaining}%`;
+      track.append(fill);
+      barCell.append(track);
+      row.append(barCell);
+    }
     body.append(row);
     if (account.accountKey === selectedAccountKey && account.accountKey === expandedMobileAccountKey) {
       const detailRow = node("tr", "account-inspector-row");

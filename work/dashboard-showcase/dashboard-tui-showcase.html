@@ -52,7 +52,9 @@ html,body{margin:0;background:transparent}*{box-sizing:border-box}[hidden]{displ
 .term-table tr[data-selected=true] .term-meter,.term-table tr[data-selected=true] .term-low{color:inherit}
 .term-account-button{display:flex;gap:6px;align-items:center;min-width:0;width:100%;text-align:left;white-space:nowrap}
 .term-cursor{width:1ch;flex-shrink:0;opacity:0}.term-table tr[data-selected=true] .term-cursor{opacity:1}
-.term-meter{color:var(--term-accent);letter-spacing:-.8px;font-size:10px;display:inline-block;margin-right:5px;white-space:pre}
+.term-quota{display:inline-grid;grid-template-columns:8ch 4ch;column-gap:1ch;align-items:center}
+.term-meter{color:var(--term-accent);display:block;text-align:left;white-space:pre;line-height:1}
+.term-quota-value{text-align:right}
 .term-low{color:var(--term-warn)}
 .term-mobile-label,.term-mobile-reset,.term-mobile-value{display:none}
 .term-table-foot{display:flex;gap:15px;justify-content:space-between;flex-wrap:wrap;color:var(--term-dim);font-size:11px;border-top:1px solid var(--term-rule);padding-top:9px;margin-top:6px}
@@ -99,8 +101,8 @@ html,body{margin:0;background:transparent}*{box-sizing:border-box}[hidden]{displ
  .term-table td:nth-child(4){grid-column:1}.term-table td:nth-child(5){grid-column:2}.term-table td:nth-child(6){grid-column:3}.term-table td:nth-child(7){grid-column:4}
  .term-mobile-label{display:inline;margin-right:4px;color:var(--term-dim);font-size:11px}.term-table tr[data-selected=true] .term-mobile-label{color:inherit;opacity:.8}
  .term-mobile-value{display:inline}.term-desktop-value{display:none}
- .term-mobile-reset{display:inline;font-size:11px;margin-left:5px;opacity:.8}
- .term-meter{display:none}.term-table-foot{font-size:11px;gap:5px}
+ .term-mobile-reset{display:inline-block;width:6ch;text-align:right;font-size:11px;margin-left:5px;opacity:.8}
+ .term-quota{grid-template-columns:4ch}.term-meter{display:none}.term-table-foot{font-size:11px;gap:5px}
  .term-person{grid-template-columns:minmax(48px,1fr) minmax(90px,1.5fr) 7ch;gap:6px;padding:7px 0}
  .term-person-links{grid-column:2/4;text-align:left}.term-detail-head{gap:4px}.term-detail-head span:first-child{overflow-wrap:anywhere}
  .term-dataset{gap:12px 18px}.term-dataset strong{font-size:13px}.term-dataset span{font-size:11px}
@@ -182,7 +184,7 @@ html,body{margin:0;background:transparent}*{box-sizing:border-box}[hidden]{displ
   root.querySelectorAll('[data-sort]').forEach(b=>{const active=b.dataset.sort===sortKey;b.textContent=({name:'account',quota:'week left',credits:'credits',tokens:'tokens'}[b.dataset.sort])+(active?(sortDirection===1?' ↑':' ↓'):'');b.parentElement.setAttribute('aria-sort',active?(sortDirection===1?'ascending':'descending'):'none');});
   root.querySelector('#tui-account-rows').innerHTML=rows.map(a=>{
    const meter='━'.repeat(Math.round(a.quota/12.5))+'·'.repeat(8-Math.round(a.quota/12.5));
-   return `<tr data-selected="${a.id===selected}"><td><button class="term-account-button" type="button" data-account="${a.id}" aria-pressed="${a.id===selected}" aria-controls="tui-account-detail"><span class="term-cursor" aria-hidden="true">▸</span>${a.name}</button></td><td class="${a.quota<15?'term-low':''}"><span class="term-meter ${a.quota<15?'term-low':''}" aria-hidden="true">${meter}</span><span class="term-sr">Weekly quota remaining: </span>${a.quota}%<span class="term-mobile-reset">${a.reset}</span></td><td>${a.reset}</td><td><span class="term-mobile-label">cr</span><span class="term-desktop-value">${credits(a.credits)}</span><span class="term-mobile-value">${a.credits>=1000?(a.credits/1000).toFixed(1)+'k':credits(a.credits)}</span></td><td><span class="term-mobile-label">tok</span>${a.tokens.toFixed(1)}G</td><td><span class="term-mobile-label">u</span><span class="term-sr">${a.people===null?'Unknown observed users: ':a.unattributed?'Observed minimum users: ':''}</span>${userText(a)}</td><td><span class="term-mobile-label">ch</span>${chats(a)===null?'?':chats(a)}</td></tr>`;
+   return `<tr data-selected="${a.id===selected}"><td><button class="term-account-button" type="button" data-account="${a.id}" aria-pressed="${a.id===selected}" aria-controls="tui-account-detail"><span class="term-cursor" aria-hidden="true">▸</span>${a.name}</button></td><td class="${a.quota<15?'term-low':''}"><span class="term-quota"><span class="term-meter ${a.quota<15?'term-low':''}" aria-hidden="true">${meter}</span><span class="term-quota-value"><span class="term-sr">Weekly quota remaining: </span>${a.quota}%</span></span><span class="term-mobile-reset">${a.reset}</span></td><td>${a.reset}</td><td><span class="term-mobile-label">cr</span><span class="term-desktop-value">${credits(a.credits)}</span><span class="term-mobile-value">${a.credits>=1000?(a.credits/1000).toFixed(1)+'k':credits(a.credits)}</span></td><td><span class="term-mobile-label">tok</span>${a.tokens.toFixed(1)}G</td><td><span class="term-mobile-label">u</span><span class="term-sr">${a.people===null?'Unknown observed users: ':a.unattributed?'Observed minimum users: ':''}</span>${userText(a)}</td><td><span class="term-mobile-label">ch</span>${chats(a)===null?'?':chats(a)}</td></tr>`;
   }).join('')||'<tr><td class="term-empty" colspan="7">no accounts match this filter</td></tr>';
  }
  function renderDetail(){

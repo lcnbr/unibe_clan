@@ -24,12 +24,7 @@
 .quota-left-label { display: none; }
 .account-inspector-balance { margin: 0 0 8px; color: var(--muted); }
 .account-inspector-balance strong { color: var(--text); font-weight: 400; }
-.account-inspector-advanced { margin-top: 8px; }
-.account-inspector-advanced > summary { min-height: 32px; display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; list-style: none; }
-.account-inspector-advanced > summary::-webkit-details-marker { display: none; }
-.account-inspector-advanced > summary::before { content: "›"; display: inline-block; width: 1ch; }
-.account-inspector-advanced[open] > summary::before { transform: rotate(90deg); }
-.account-inspector-advanced-content { padding-top: 8px; }
+.account-inspector-reset-credits { display: none; }
 .account-activity-tasks { grid-column: 1 / -1; min-width: 0; padding-left: 2ch; }
 .account-table tbody tr[data-selected="true"] :is(.quota-display, .quota-character-meter, .quota-percent, .unknown, .usage-credits-value, .unavailable-value) { color: var(--selected-text); }
 .account-table tbody tr[data-selected="true"]:hover :is(th, td) { color: var(--selected-text); background: var(--selected); }
@@ -116,7 +111,7 @@
   .account-inspector-cell .account-inspector-header h2 { padding: 0; background: transparent; font-size: 12px; }
   .account-inspector-cell .account-inspector-notes { font-size: 12px; }
   .account-inspector-cell .account-activity-user { font-size: 13px; }
-  .account-inspector-advanced > summary { min-height: 44px; font-size: 12px; }
+  .account-inspector-reset-credits { display: block; margin: 0 0 8px; color: var(--lime); font-size: 13px; }
   .account-inspector-balance { font-size: 13px; }
   .account-mobile-note { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 11px; line-height: 1.4; }
   .account-table tfoot { margin-top: 0; padding-top: 6px; }

@@ -1,0 +1,16 @@
+{
+  "deployedAt": "2026-10-24T15:41:04.996Z",
+  "sourceChange": "purnrrtw",
+  "package": "/nix/store/apkkka08ykwm0fx7pk5xr4z6raph6j45-codex-usage-dashboard-0.1.0",
+  "system": "/nix/store/03z8zr1ygsfz434mcmfybm79v324jvhh-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "previousSystem": "/nix/store/27wq3f067vjai53p2xksq73p41m4pwwg-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "change": "Removed the account metadata disclosure entirely. Expanded view contains exact credits, activity and mobile-only positive earned reset credits.",
+  "checks": {
+    "nodeTests": 126,
+    "goTests": "Passed package checks",
+    "codeReview": "No actionable findings",
+    "liveAssets": "Exact source comparisons passed",
+    "liveBrowser": "Metadata absent and no overflow at 320px"
+  },
+  "artifacts": "/tmp/dashboard-minimal-deployment/"
+}

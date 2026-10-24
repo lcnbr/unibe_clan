@@ -1100,53 +1100,14 @@ function renderAccountInspector(accounts) {
   const focusedDisclosure = accountLogic.focusedDisclosureKey(focused);
   accountLogic.snapshotDisclosureStates(openDisclosureKeys, accountInspector.querySelectorAll("details[data-disclosure-key]"));
   const fragment = document.createDocumentFragment();
-  const advanced = node("details", "account-inspector-advanced");
-  const advancedKey = `${account.accountKey}:inspector:metadata`;
-  advanced.dataset.disclosureKey = advancedKey;
-  advanced.open = accountLogic.disclosureIsOpen(openDisclosureKeys, advancedKey);
-  advanced.addEventListener("toggle", () => accountLogic.rememberDisclosureState(openDisclosureKeys, advancedKey, advanced.open));
-  advanced.append(node("summary", "", "Account details"));
-  const advancedContent = node("div", "account-inspector-advanced-content");
-  const metadata = node("div", "account-inspector-meta");
-  const metric = (label, value) => {
-    const item = node("span");
-    item.append(`${label} `, node("strong", "", value));
-    metadata.append(item);
-  };
-  metric("Account", accountEmail(account) || "Unknown");
-  metric("Plan", titleCase(accountPlan(account)) || "Unknown");
-  const usage = canonicalMainUsage(account);
-  const remaining = remainingPercent(account);
-  metric("Week left", remaining === null ? "Not reported" : `${accountLogic.quotaRemainingLabel(remaining)} left`);
-  const activeReset = anchoredReset(account);
-  if (activeReset && activeReset.resetsAt) metric("Next reset", formatClock(activeReset.resetsAt));
-  else if (usage && isFloatingUnusedWindow(account, usage)) metric("Next reset", "Starts on next use");
-  else metric("Next reset", "Not reported");
-  const anchor = anchorStatus(account);
-  if (anchor) metric("Tracker", anchor.label);
-  metric("State", statusPresentation(account).label);
-  const observedValue = accountLogic.observedTimestamp(account.observedAt, account.lastSeenAt);
-  const observed = node("span", "account-inspector-observed", "Observed ");
-  const observedTime = node("span", "", relativeTime(observedValue));
-  observedTime.dataset.accountObserved = account.accountKey;
-  observedTime.dataset.relativeTime = observedValue === null ? "" : new Date(observedValue).toISOString();
-  observedTime.title = observedValue === null ? "No account observation" : formatClock(observedValue, false);
-  observed.append(observedTime);
-  metadata.append(observed);
-  advancedContent.append(metadata);
   const balance = accountLogic.usageCreditsPresentation(account);
   const exactBalance = node("p", "account-inspector-balance");
   exactBalance.append("Credits ", node("strong", "", balance.label));
   fragment.append(exactBalance);
-  const balanceCopy = balance.kind === "balance" ? `${balance.label} usage credits remaining, as reported by OpenAI` : balance.detail;
-  const notes = node("p", "account-inspector-notes", `${balanceCopy}${/[.!?]$/.test(balanceCopy) ? "" : "."}`);
-  notes.title = balance.detail;
   const resetCredits = resetCreditsAvailable(account);
-  notes.append(` Earned reset credits: ${resetCredits === null ? "not reported" : resetCredits}.`);
-  const lifetime = formattedInteger(account.lifetimeTokens);
-  if (lifetime !== "—") notes.append(` Lifetime: ${lifetime} Codex tokens for the account.`);
-  advancedContent.append(notes);
-  const versions = node("div", "account-inspector-versions");
+  if (resetCredits !== null && resetCredits > 0) {
+    fragment.append(node("p", "account-inspector-reset-credits", `${resetCredits} earned reset credit${resetCredits === 1 ? "" : "s"} available`));
+  }
   const list = node("div", "account-activity-list");
   const consumers = consumerUsers(account);
   const chats = accountLogic.accountChats(account);
@@ -1155,8 +1116,6 @@ function renderAccountInspector(accounts) {
     const row = node("div", "account-activity-row");
     const userIdentity = node("span", "account-activity-user", user.username || "Unknown Linux user");
     if (user.stale) userIdentity.append(node("span", "warning", " · stale"));
-    const version = accountLogic.codexVersion(user);
-    versions.append(node("p", "account-inspector-notes", `${user.username || "Unknown Linux user"} · ${version === "—" ? "Version unknown" : `Codex ${version}`}`));
     const coverage = accountLogic.userChatStatus(account, user);
     const count = node("span", `account-activity-count${coverage.kind === "unknown" ? " warning" : ""}`,
       coverage.kind === "unknown" ? "Activity unknown" : `${coverage.chats.length} active`);
@@ -1200,12 +1159,6 @@ function renderAccountInspector(accounts) {
   }
   if (!consumers.length && !unmapped.length) list.append(node("p", "account-inspector-notes", "No observed Linux users."));
   fragment.append(list);
-  advancedContent.append(versions);
-  const coverageMissing = consumers.filter((user) => user.activeChatsKnown !== true);
-  if (coverageMissing.length) advancedContent.append(node("p", "account-inspector-notes warning", `Chat coverage is unavailable for ${coverageMissing.map((user) => user.username).join(", ")}. Observed active chats are a minimum, not a complete inventory.`));
-  advancedContent.append(node("p", "account-inspector-notes", "Users here are Linux usernames. Activity reports do not identify individual people or distinguish T3 from other Codex clients."));
-  advanced.append(advancedContent);
-  fragment.append(advanced);
   accountInspectorHeading.textContent = `Selected / ${accountLabel(account)}`;
   accountInspectorContent.replaceChildren(fragment);
   restoreTableFocus(accountInspectorContent, focusedDisclosure, "");

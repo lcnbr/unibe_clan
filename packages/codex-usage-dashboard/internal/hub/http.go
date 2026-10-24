@@ -45,7 +45,13 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 	mux.HandleFunc("/api/v1/events", h.events)
 	if h.Assets != nil {
 		if assets, err := fs.Sub(h.Assets, "assets"); err == nil {
-			mux.Handle("/assets/", onlyReadMethods(http.StripPrefix("/assets/", http.FileServer(http.FS(assets)))))
+			files := http.FileServer(http.FS(assets))
+			mux.Handle("/assets/", onlyReadMethods(http.StripPrefix("/assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(strings.ToLower(r.URL.Path), ".woff2") {
+					w.Header().Set("Content-Type", "font/woff2")
+				}
+				files.ServeHTTP(w, r)
+			}))))
 		}
 		mux.HandleFunc("/", h.index)
 	}

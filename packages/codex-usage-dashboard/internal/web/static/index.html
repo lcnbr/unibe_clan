@@ -7,11 +7,16 @@
   <meta name="description" content="Private account-level Codex capacity, per-user storage, and shared host storage for this machine.">
   <title>Capacity &amp; storage</title>
   <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/terminal_layout.css">
 </head>
 <body>
   <div class="page-shell">
     <header class="masthead">
-      <h1 class="brand-name">Capacity &amp; storage</h1>
+      <h1 class="brand-name">capacity &amp; storage</h1>
+      <div class="appearance-controls" aria-label="Dashboard appearance">
+        <label for="dashboard-palette">Palette</label>
+        <select id="dashboard-palette"><option value="graphite">Graphite</option><option value="amber">Amber</option><option value="paper">Paper</option></select>
+      </div>
       <div class="connection-wrap">
         <span id="connection-dot" class="connection-dot" aria-hidden="true"></span>
         <span id="connection-label">Connecting</span>
@@ -24,8 +29,8 @@
       </div>
 
       <div class="dashboard-tabs" role="tablist" aria-label="Dashboard view">
-        <button id="capacity-tab" class="dashboard-tab" type="button" role="tab" aria-controls="capacity-panel" aria-selected="true">Capacity</button>
-        <button id="storage-tab" class="dashboard-tab" type="button" role="tab" aria-controls="storage-panel" aria-selected="false" tabindex="-1">Storage</button>
+        <button id="capacity-tab" class="dashboard-tab" type="button" role="tab" aria-controls="capacity-panel" aria-selected="true"><span aria-hidden="true">[1] </span>Accounts</button>
+        <button id="storage-tab" class="dashboard-tab" type="button" role="tab" aria-controls="storage-panel" aria-selected="false" tabindex="-1"><span aria-hidden="true">[2] </span>Storage</button>
       </div>
 
       <div id="capacity-panel" role="tabpanel" aria-labelledby="capacity-tab">
@@ -39,6 +44,10 @@
           </div>
         </header>
           <div class="account-tools dashboard-toolbar" aria-label="Account view controls">
+            <label class="account-search-label" for="account-search"><span aria-hidden="true">/ </span><span class="visually-hidden">Find account, user or task</span><input id="account-search" class="account-search" type="search" placeholder="account, user or task" aria-controls="accounts user-mapping timeline" autocomplete="off"></label>
+            <details class="account-view-options">
+              <summary id="account-options-label">Local Gmail · options</summary>
+              <div class="account-view-options-content">
             <label class="filter-toggle">
               <input id="localunitarity-filter" type="checkbox" checked aria-controls="accounts user-mapping timeline">
               <span><code>localunitarity*@gmail.com</code> only</span>
@@ -51,17 +60,27 @@
                 <label><input type="radio" name="priority-basis" value="reset"> Weekly reset</label>
               </fieldset>
             </div>
+              </div>
+            </details>
+            <div class="account-mobile-sorting"><label for="account-column-sort">Sort</label><select id="account-column-sort" aria-controls="accounts"><option value="default">Default</option></select><button id="account-sort-reverse" class="quiet-button" type="button" aria-label="Reverse primary account sort" disabled>↑</button></div>
           </div>
-        <details class="dashboard-help">
-          <summary>About quotas and credits</summary>
-          <div class="help-content">
-            <p id="usage-credits-copy" class="usage-credits-copy">Usage credits show OpenAI's reported balance, separate from earned quota resets. Unreported balances are not assumed to be zero.</p>
-            <p>The account filter includes <code>localunitarity*@gmail.com</code>. Turn it off to show every account. Sorting and filters also apply to the user mapping and reset history.</p>
-          </div>
-        </details>
         <div id="accounts" class="account-table-wrap" role="region" aria-labelledby="accounts-heading" aria-describedby="usage-credits-copy" aria-busy="true" tabindex="0">
           <div class="table-skeleton" aria-hidden="true"></div>
         </div>
+        <details class="dashboard-help account-usage-help">
+          <summary>About quotas and credits</summary>
+          <div class="help-content">
+            <p id="usage-credits-copy" class="usage-credits-copy">Usage credits show OpenAI's reported balance, separate from earned quota resets. Unreported balances are not assumed to be zero.</p>
+            <p>Compact labels: <code>rc</code> earned reset credits, <code>cr</code> usage credits, <code>tok</code> lifetime tokens, <code>u</code> observed Linux users, and <code>ch</code> observed active chats. A question mark means unknown coverage.</p>
+            <p>The account filter includes <code>localunitarity*@gmail.com</code>. Turn it off to show every account. Sorting and filters also apply to the user mapping and reset history.</p>
+          </div>
+        </details>
+        <p class="account-key-hint">↑↓ select account · / filter · select a column to compare</p>
+      </section>
+
+      <section id="account-inspector" class="dashboard-section account-inspector" aria-labelledby="account-inspector-heading" hidden>
+        <header class="section-heading account-inspector-header"><h2 id="account-inspector-heading">Selected account</h2></header>
+        <div id="account-inspector-content"></div>
       </section>
 
       <details id="user-mapping-section" class="dashboard-section section-disclosure">
@@ -116,7 +135,7 @@
 
       <section id="storage-panel" class="dashboard-section" role="tabpanel" aria-labelledby="storage-tab" hidden>
         <header class="section-heading">
-          <h2 id="storage-heading">Storage by user</h2>
+          <h2 id="storage-heading">Storage</h2>
           <div class="storage-tools">
             <label class="storage-search-label" for="storage-search">Find user or directory</label>
             <input id="storage-search" class="storage-search" type="search" placeholder="Username, account or path" aria-controls="storage-users" autocomplete="off">
@@ -129,7 +148,7 @@
             <button id="storage-refresh" class="quiet-button" type="button">Refresh</button>
           </div>
         </header>
-        <p id="storage-copy" class="storage-copy">Shared directory sizes use cached indexes of <code>/shared/&lt;user&gt;</code>. Shared user-owned space counts files owned by that user anywhere in <code>/shared</code>; it and home usage use live ZFS accounting.</p>
+        <p id="storage-copy" class="storage-copy">Browse cached directory sizes below. User ownership and live filesystem accounting are shown separately.</p>
         <div class="storage-view-meta">
           <span id="storage-count">— users</span>
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
@@ -164,6 +183,7 @@
   <noscript>This dashboard requires JavaScript to display live account status.</noscript>
   <script src="/assets/account_logic.js" defer></script>
   <script src="/assets/storage_logic.js" defer></script>
+  <script src="/assets/storage_browser.js" defer></script>
   <script src="/assets/render_logic.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </body>

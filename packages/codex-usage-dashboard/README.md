@@ -25,12 +25,21 @@ configured Linux user (including signed-out users and tracker anchors), with
 their current OpenAI account mapping when known. Storage ownership stays with
 the Linux user when their OpenAI login changes.
 
-The responsive layout keeps the account overview and storage summaries up front.
-User mapping, reset history, and explanatory notes use native keyboard-accessible
-disclosures; their data and controls are still available. On narrow screens,
-tables become labelled cards without dropping fields or column sorting.
-Long account names and directory paths wrap inside their sections rather than
-forcing the whole page to scroll sideways.
+The terminal-inspired interface uses bundled JetBrains Mono fonts, aligned quota
+meters, and Graphite, Amber and Paper palettes. Fonts are served by the dashboard;
+the page makes no third-party font requests. Palette preferences stay in the
+browser. The main comparison retains remaining quota, resets, reset credits,
+usage credits, lifetime tokens, observed users and active chats. Select an
+account for its plan, full reset date, tracker health, observed CLI versions and
+running tasks. Arrow keys or j/k move between accounts, 1/2 switch views, and /
+focuses the current search. Filtering and column sorting remain available on
+phones, where account names and metrics wrap into compact labelled rows.
+User mapping, reset history, and explanatory notes use native disclosures.
+
+Users in the account details are Linux usernames, and chat coverage can be
+unknown or incomplete. Activity telemetry does not identify individual people
+or distinguish T3 from other clients launching Codex under the same Linux user.
+Lifetime token totals belong to accounts and are never assigned to people.
 
 Live capacity snapshots are coalesced to at most one scheduled screen refresh
 per second. Hidden browser tabs and the inactive Capacity panel retain the latest
@@ -68,14 +77,16 @@ used already includes snapshots; live dataset usage excludes them. These
 read-only figures refresh with the ZFS collector, and missing observations remain
 unknown rather than zero. The cards do not delete snapshots or change retention.
 
-The `/shared` overview also provides directory drill-down from the existing
-per-user indexes. Expand a user directory to browse the same retained folder
-tree shown in that user's details. The eight largest configured user directories
-appear first; Show all reveals the rest, and the storage search filters this tree.
-Each directory shows its own index freshness; missing indexes remain unknown.
-Expansion and keyboard focus survive refreshes independently of the user-detail
-view. This does not scan `/shared` on demand or combine its cached directory
-estimates into a new filesystem total.
+The `/shared` overview provides a breadcrumb directory browser over existing
+per-user indexes. The eight largest configured user directories appear first;
+Show all reveals the rest. Opening a directory lists one retained level, and
+breadcrumbs and Up return to its parents. Each user has independent index
+freshness; missing indexes remain unknown. Selection and keyboard focus survive
+refreshes, with a retained-parent fallback if an indexed directory disappears.
+Bars compare cached allocation with the largest entry in the current view.
+User details link to this browser rather than rendering the shared tree again.
+The separate `/common` section starts collapsed. Browsing never scans on demand
+or combines cached directory estimates into a physical filesystem total.
 
 An expandable directory breakdown separately shows allocated-block and
 apparent-byte estimates for the home and `/shared/<username>` roots.

@@ -1,0 +1,82 @@
+/* Layout for the terminal comparison controls and account inspector. */
+.appearance-controls { display: flex; align-items: center; gap: 7px; margin-left: auto; font-size: 11px; }
+.appearance-controls select { max-width: 100%; min-height: 30px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 0; background: var(--bg); color: var(--text); font: inherit; }
+.masthead { gap: 12px; }
+.connection-wrap { margin-left: 12px; }
+.account-tools { justify-content: flex-start; align-items: start; gap: 10px 16px; }
+.account-search-label { display: flex; align-items: center; gap: 7px; flex: 1 1 180px; max-width: 340px; min-width: 0; color: var(--blue); }
+.account-search { width: 100%; min-width: 0; min-height: 32px; padding: 4px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--text); font: inherit; }
+.account-search::placeholder { color: var(--muted); }
+.account-view-options { margin-left: auto; min-width: 0; max-width: 100%; color: var(--muted); font-size: 11px; }
+.account-view-options > summary { min-height: 32px; padding: 6px 0; cursor: pointer; }
+.account-view-options-content { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 6px 0; }
+.account-view-options .sort-controls { flex-wrap: wrap; }
+.account-view-options .filter-toggle { padding: 0; min-width: 0; }
+.account-view-options code { overflow-wrap: anywhere; }
+.account-mobile-sorting { display: none; }
+.account-key-hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
+.account-usage-help { margin-top: 10px; }
+.account-email-mobile, .account-row-reset { display: none; }
+.account-activity-tasks { grid-column: 1 / -1; min-width: 0; padding-left: 2ch; }
+.account-table tbody tr[data-selected="true"] :is(.quota-display, .quota-character-meter, .quota-percent, .unknown, .usage-credits-value, .unavailable-value) { color: var(--selected-text); }
+.account-table tbody tr[data-selected="true"]:hover :is(th, td) { color: var(--selected-text); background: var(--selected); }
+.storage-browser-meta-compact { margin-top: 4px; font-size: 11px; }
+.storage-browser-state-ok { color: var(--lime); }
+.storage-browser-state-exception { color: var(--amber); }
+.storage-browser-meta-compact time { font: inherit; }
+.storage-browser-table td { vertical-align: middle; }
+.storage-browser-table button { min-height: 28px; }
+.storage-browser-controls button { min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--blue); font: inherit; }
+.storage-browser-progress { margin-top: 4px; }
+.storage-browser-progress > summary { cursor: pointer; color: var(--blue); }
+
+@media (max-width: 760px) {
+  .masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 7px 12px; padding-top: 14px; padding-bottom: 12px; }
+  .brand-name { grid-column: 1; grid-row: 1; white-space: nowrap; font-size: 13px; }
+  .appearance-controls { grid-column: 1 / -1; grid-row: 2; margin-left: 0; }
+  .connection-wrap { grid-column: 2; grid-row: 1; margin-left: 0; white-space: nowrap; font-size: 11px; }
+  .view-meta > span + span { border-left: 0; padding-left: 0; }
+  .account-tools { align-items: center; gap: 7px 12px; margin-bottom: 8px; }
+  .account-search-label { flex: 1 1 150px; max-width: none; }
+  .account-view-options { margin-left: 0; }
+  .account-view-options[open] { flex-basis: 100%; }
+  .account-view-options-content { padding-bottom: 8px; }
+  .account-mobile-sorting { display: flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11px; }
+  .account-mobile-sorting select { min-height: 32px; max-width: 130px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 0; padding: 3px; font: inherit; }
+  .account-mobile-sorting button { min-width: 32px; min-height: 32px; padding: 3px; }
+  .account-table thead { display: none; }
+  .account-table tbody tr { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px 6px; padding: 9px 5px; }
+  .account-table tbody .account-identity { grid-column: 1 / 5; grid-row: 1; }
+  .account-email-desktop { display: none; }
+  .account-email-mobile { display: inline; }
+  .account-select-button { min-height: 27px; gap: 4px; font-size: 11px; }
+  .account-table tbody .remaining-cell { grid-column: 5 / 7; grid-row: 1; text-align: right; align-self: start; padding-top: 4px; }
+  .account-table tbody tr td.reset-cell[data-label] { display: none; }
+  .account-table tbody tr td.remaining-cell[data-label]::before { display: none; }
+  .quota-display { grid-template-columns: 4ch; gap: 0; }
+  .quota-character-meter { display: none; }
+  .account-row-reset { display: block; margin-top: 2px; font-size: 11px; color: inherit; text-align: right; }
+  .account-table tbody .reset-credits-cell { grid-column: 1; grid-row: 2; }
+  .account-table tbody .usage-credits-cell { grid-column: 2 / 4; grid-row: 2; }
+  .account-table tbody .lifetime-cell { grid-column: 4; grid-row: 2; }
+  .account-table tbody .users-cell { grid-column: 5; grid-row: 2; }
+  .account-table tbody .chats-cell { grid-column: 6; grid-row: 2; }
+  .account-table tbody td[data-label]::before { content: attr(data-short-label); margin: 0 0 2px; font-size: 11px; }
+  .account-table tbody td { font-size: 11px; }
+  .account-table .status-pill { display: block; margin: 0; padding: 0; font-size: 11px; }
+  .account-table tfoot { margin-top: 0; padding-top: 6px; }
+  .account-table tfoot tr { padding: 5px; }
+  .account-key-hint { display: none; }
+  .account-inspector-meta { gap: 3px 12px; }
+  .account-activity-row { grid-template-columns: minmax(6ch, .8fr) minmax(8ch, 1.3fr) 7ch; gap: 5px 8px; }
+  .account-activity-links { grid-column: 2 / 4; text-align: left; }
+  .account-activity-tasks { padding-left: 0; }
+}
+
+@media (pointer: coarse) {
+  .account-search, .account-mobile-sorting select { min-height: 40px; font-size: 16px; }
+  .appearance-controls select, .account-mobile-sorting button, .account-view-options > summary { min-height: 36px; }
+  .account-select-button { min-height: 44px; }
+  .storage-browser-table button { min-height: 44px; }
+  .storage-browser-breadcrumb button, .storage-browser-controls button, .storage-browser-progress > summary { min-height: 44px; }
+}

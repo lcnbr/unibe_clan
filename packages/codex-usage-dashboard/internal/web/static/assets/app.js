@@ -26,6 +26,14 @@ const sortModeButton = document.getElementById("sort-mode");
 const priorityBasisGroup = document.getElementById("priority-basis");
 const priorityBasisInputs = Array.from(document.querySelectorAll('input[name="priority-basis"]'));
 const selectionCount = document.getElementById("selection-count");
+const accountSearch = document.getElementById("account-search");
+const accountInspector = document.getElementById("account-inspector");
+const accountInspectorHeading = document.getElementById("account-inspector-heading");
+const accountInspectorContent = document.getElementById("account-inspector-content");
+const dashboardPalette = document.getElementById("dashboard-palette");
+const accountColumnPicker = document.getElementById("account-column-sort");
+const accountSortReverse = document.getElementById("account-sort-reverse");
+const accountOptionsLabel = document.getElementById("account-options-label");
 const accountLogic = window.AccountLogic;
 const storageLogic = window.StorageLogic;
 const renderLogic = window.RenderLogic;
@@ -75,6 +83,9 @@ const openDisclosureKeys = new Set();
 const adjustmentDetailDefault = "";
 let activeDashboardTab = "capacity";
 let lastAccountSignature = "";
+let selectedAccountKey = "";
+let preferredAccountKey = "";
+let lastInspectorSignature = "";
 let lastMappingSignature = "";
 let lastTimelineSignature = "";
 let lastHistorySignature = "";
@@ -102,6 +113,7 @@ let cleanupCooldownPending = false;
 const cleanupPendingUsers = new Set();
 const cleanupUncertainUsers = new Set();
 const cleanupErrors = new Map();
+const sharedDirectoryBrowser = window.StorageBrowser.create({ onNavigate: () => renderStorage(true) });
 const capacityScheduler = renderLogic.createScheduler({
   render: renderCapacity,
   isActive: () => !document.hidden && activeDashboardTab === "capacity",
@@ -417,11 +429,17 @@ function displayedAccounts() {
   if (!currentStatus || !Array.isArray(currentStatus.accounts)) {
     return [];
   }
-  return accountLogic.selectAccounts(currentStatus.accounts, {
+  const accounts = accountLogic.selectAccounts(currentStatus.accounts, {
     localOnly: localunitarityOnly,
     sortMode,
     priorityBasis,
   }, priorityFacts);
+  const query = accountSearch.value.trim().toLowerCase();
+  if (!query) return accounts;
+  return accounts.filter((account) => [accountLabel(account), accountEmail(account),
+    ...consumerUsers(account).map((user) => user.username),
+    ...accountLogic.accountChats(account).map((chat) => chat.taskName),
+  ].some((value) => String(value || "").toLowerCase().includes(query)));
 }
 
 function updateViewControls(accountCount) {
@@ -430,6 +448,14 @@ function updateViewControls(accountCount) {
   if (priorityBasisGroup.disabled !== !priorityActive) priorityBasisGroup.disabled = !priorityActive;
   const total = currentStatus && Array.isArray(currentStatus.accounts) ? currentStatus.accounts.length : 0;
   setText(selectionCount, `Showing ${accountCount} of ${total} accounts`);
+  setText(accountOptionsLabel, `${localunitarityOnly ? "Local Gmail" : "All accounts"} · options`);
+  accountColumnPicker.value = accountColumnSort.length ? accountColumnSort[0].key : "default";
+  accountSortReverse.disabled = !accountColumnSort.length;
+  setText(accountSortReverse, accountColumnSort.length && accountColumnSort[0].direction === "desc" ? "↓" : "↑");
+  if (accountColumnSort.length) {
+    const column = ACCOUNT_SORT_COLUMNS.find((entry) => entry.key === accountColumnSort[0].key);
+    accountSortReverse.setAttribute("aria-label", `Reverse ${column ? column.label : "account"} sort, currently ${sortDirectionLabel(accountColumnSort[0].direction)}`);
+  }
 }
 
 function statusPresentation(account) {
@@ -453,6 +479,30 @@ function statusPresentation(account) {
 
 function usageLabel(used) {
   return accountLogic.quotaUsageLabel(used);
+}
+
+function compactCountdown(value) {
+  const date = validDate(value, true);
+  if (!date) return "—";
+  const minutes = Math.ceil((date.getTime() - Date.now()) / 60000);
+  if (minutes <= 0) return "Due";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes % 1440 / 60);
+  return days > 0 ? `${days}d${String(hours).padStart(2, "0")}h`
+    : hours > 0 ? `${hours}h${String(minutes % 60).padStart(2, "0")}m` : `${minutes}m`;
+}
+
+function appendQuotaComparison(parent, remaining, used, label) {
+  const presentation = accountLogic.remainingQuotaMeter(remaining, used);
+  const wrapper = node("span", `quota-display ${presentation.state || ""}`.trim());
+  const filled = Math.max(0, Math.min(8, Math.round(presentation.remaining / 12.5)));
+  const meter = node("span", "quota-character-meter", "━".repeat(filled) + "·".repeat(8 - filled));
+  meter.setAttribute("aria-hidden", "true");
+  const value = node("strong", "quota-percent", accountLogic.quotaRemainingLabel(remaining));
+  wrapper.title = `${label}: ${presentation.valueText}`;
+  value.setAttribute("aria-label", wrapper.title);
+  wrapper.append(meter, value);
+  parent.append(wrapper);
 }
 
 function appendRemainingMeter(parent, remaining, used, label) {
@@ -606,17 +656,13 @@ function columnSortAnnouncement(tableLabel, columns, sortStack) {
 
 const ACCOUNT_SORT_COLUMNS = [
   { key: "account", label: "Account" },
-  { key: "plan", label: "Plan" },
-  { key: "usage", label: "Main weekly usage" },
-  { key: "remaining", label: "Remaining" },
-  { key: "reset", label: "Next reset" },
-  { key: "credits", label: "Resets available" },
+  { key: "remaining", label: "Week left", help: "Approximate remaining main weekly quota; the exact reported usage is available in account details" },
+  { key: "reset", label: "Reset" },
+  { key: "credits", label: "Resets", help: "Earned Codex quota-reset credits, separate from the usage-credit balance" },
   { key: "usageCredits", label: "Usage credits", help: "Reported remaining usage-credit balance, separate from earned quota-reset credits" },
-  { key: "lifetime", label: "Lifetime tokens (all Codex)" },
+  { key: "lifetime", label: "Tokens", help: "Lifetime token usage across all Codex models for this account" },
   { key: "users", label: "Users" },
-  { key: "chats", label: "Active chats" },
-  { key: "state", label: "State" },
-  { key: "observed", label: "Observed" },
+  { key: "chats", label: "Chats", help: "Observed active Codex chats; unavailable coverage remains unknown" },
 ];
 
 const USER_SORT_COLUMNS = [
@@ -728,6 +774,7 @@ function renderAccountSummary(accounts) {
   // disclosure between the user's click and that queued event.
   const focusedDisclosureKey = accountLogic.focusedDisclosureKey(document.activeElement);
   const focusedHeaderKey = focusedSortKey(accountsRoot);
+  const focusedAccountKey = document.activeElement && document.activeElement.dataset.accountSelect;
   accountLogic.snapshotDisclosureStates(
     openDisclosureKeys,
     accountsRoot.querySelectorAll("details[data-disclosure-key]"),
@@ -735,6 +782,11 @@ function renderAccountSummary(accounts) {
   const sortedAccounts = accountColumnSort.length === 0
     ? accounts
     : accountLogic.sortRowsByColumns(accounts, accountColumnSort, accountColumnValue, accountSortFallback);
+  if (!preferredAccountKey || !currentStatus.accounts.some((account) => account.accountKey === preferredAccountKey)) {
+    preferredAccountKey = sortedAccounts.length ? sortedAccounts[0].accountKey : "";
+  }
+  selectedAccountKey = sortedAccounts.some((account) => account.accountKey === preferredAccountKey)
+    ? preferredAccountKey : sortedAccounts.length ? sortedAccounts[0].accountKey : "";
   const table = node("table", "account-table");
   const caption = node("caption", "visually-hidden", "Main weekly Codex usage and remaining usage credits by OpenAI account");
   const head = node("thead");
@@ -742,7 +794,7 @@ function renderAccountSummary(accounts) {
   ACCOUNT_SORT_COLUMNS.forEach((column) => {
     headingRow.append(sortableHeading(column, accountColumnSort, (key) => {
       accountColumnSort = accountLogic.nextColumnSort(accountColumnSort, key);
-      render();
+      renderCapacity();
       screenReaderStatus.textContent = columnSortAnnouncement("Account overview", ACCOUNT_SORT_COLUMNS, accountColumnSort);
     }));
   });
@@ -751,6 +803,8 @@ function renderAccountSummary(accounts) {
   const body = node("tbody");
   sortedAccounts.forEach((account) => {
     const row = node("tr");
+    row.dataset.accountKey = account.accountKey;
+    row.dataset.selected = String(account.accountKey === selectedAccountKey);
     if (account.stale) {
       row.classList.add("is-stale");
     }
@@ -763,11 +817,19 @@ function renderAccountSummary(accounts) {
     const identityInner = node("span", "account-identity-inner");
     const identity = node("span", "identity-copy");
     const email = accountEmail(account) || "Unknown account";
-    const emailNode = node("strong", "account-email", email);
+    const emailNode = node("button", "account-email account-select-button");
+    emailNode.append(node("span", "account-email-desktop", email),
+      node("span", "account-email-mobile", accountLogic.matchesLocalunitarityAccount(account) ? email.slice(0, -10) : email));
+    emailNode.type = "button";
+    emailNode.dataset.accountSelect = account.accountKey;
+    emailNode.setAttribute("aria-pressed", String(account.accountKey === selectedAccountKey));
+    emailNode.setAttribute("aria-controls", "account-inspector");
+    emailNode.setAttribute("aria-label", `Inspect ${email}`);
+    emailNode.addEventListener("click", () => selectAccount(account.accountKey, true));
     emailNode.title = email;
     identity.append(emailNode);
     const anchor = anchorStatus(account);
-    if (anchor) {
+    if (anchor && anchor.className) {
       identity.append(node("span", `anchor-health ${anchor.className}`.trim(), anchor.label));
     }
     if (account.sourceConflict || account.conflict) {
@@ -775,52 +837,38 @@ function renderAccountSummary(accounts) {
       conflict.title = "Fresh collectors for this account reported different quota or credit data; the canonical source is shown";
       identity.append(conflict);
     }
+    const presentation = statusPresentation(account);
+    if (presentation.className) identity.append(node("span", `status-pill ${presentation.className}`, presentation.label));
     identityInner.append(identity);
     identityCell.append(identityInner);
     row.append(identityCell);
 
-    const planType = accountPlan(account);
-    const plan = planType
-      ? `${titleCase(planType)}`
-      : "—";
-    row.append(node("td", "plan-cell", plan));
-
     const usage = canonicalMainUsage(account);
-    const usageCell = node("td", "usage-cell");
-    if (usage) {
-      const used = Math.max(0, Math.min(100, Number(usage.usedPercent) || 0));
-      const remaining = remainingPercent(account);
-      usageCell.append(node("strong", "usage-value", usageLabel(used)));
-      appendRemainingMeter(usageCell, remaining, used, `Remaining weekly quota for ${email}`);
-    } else {
-      usageCell.append(node("span", "unavailable-value", "—"));
-    }
-    row.append(usageCell);
-
     const remainingCell = node("td", "remaining-cell");
     const remaining = remainingPercent(account);
     if (remaining === null) {
       remainingCell.append(node("span", "unavailable-value", "—"));
     } else {
-      const remainingValue = node("strong", "remaining-value", accountLogic.quotaRemainingLabel(remaining));
-      remainingValue.title = "Approximate remaining weekly quota, derived from OpenAI's rounded usage percentage";
-      remainingCell.append(remainingValue);
+      appendQuotaComparison(remainingCell, remaining, usage && usage.usedPercent, `Remaining weekly quota for ${email}`);
     }
+    const rowReset = anchoredReset(account);
+    const mobileReset = node("span", "account-row-reset", rowReset && rowReset.resetsAt
+      ? compactCountdown(rowReset.resetsAt) : usage && isFloatingUnusedWindow(account, usage) ? "On use" : "—");
+    if (rowReset && rowReset.resetsAt) mobileReset.dataset.compactCountdown = String(rowReset.resetsAt);
+    remainingCell.append(mobileReset);
     row.append(remainingCell);
 
     const resetCell = node("td", "reset-cell");
     const active = anchoredReset(account);
     if (active && active.resetsAt) {
       const resetDate = validDate(active.resetsAt, true);
-      resetCell.append(
-        timeNode("reset-clock", resetDate, formatClock(active.resetsAt)),
-        node("span", "countdown", countdown(active.resetsAt)),
-      );
-      resetCell.lastElementChild.dataset.countdown = String(active.resetsAt);
+      const value = timeNode("reset-clock", resetDate, compactCountdown(active.resetsAt));
+      value.title = formatClock(active.resetsAt);
+      value.dataset.compactCountdown = String(active.resetsAt);
+      resetCell.append(value);
     } else if (usage && isFloatingUnusedWindow(account, usage)) {
       resetCell.append(
-        node("strong", "idle-window", "Starts on next use"),
-        node("span", "reset-explainer", "No fixed weekly reset yet"),
+        node("strong", "idle-window", "On use"),
       );
     } else {
       resetCell.append(node("span", "unavailable-value", "—"));
@@ -845,7 +893,8 @@ function renderAccountSummary(accounts) {
     const usageCredits = accountLogic.usageCreditsPresentation(account);
     const usageCreditsValue = node("span", usageCredits.kind === "unknown" ? "unavailable-value" : "usage-credits-value", usageCredits.label);
     usageCreditsValue.title = usageCredits.detail;
-    usageCreditsValue.setAttribute("aria-label", usageCredits.detail);
+    usageCreditsValue.setAttribute("aria-label", usageCredits.kind === "balance"
+      ? `${usageCredits.label} usage credits remaining, as reported by OpenAI` : usageCredits.detail);
     usageCreditsCell.append(usageCreditsValue);
     row.append(usageCreditsCell);
 
@@ -864,37 +913,26 @@ function renderAccountSummary(accounts) {
 
     const usersCell = node("td", "users-cell");
     const users = consumerUsers(account);
-    if (users.length === 0) {
-      const none = node("span", "unavailable-value", "—");
-      none.title = "No non-anchor Linux user currently uses this account";
-      usersCell.append(none);
-    } else {
-      appendDisclosure(
-        usersCell,
-        `${users.length} user${users.length === 1 ? "" : "s"}`,
-        users.map((user) => `${user.username || "unknown"}${user.stale ? " — stale" : ""}`),
-        "user-list-item",
-        accountLogic.disclosureKey(account, "users"),
-      );
-    }
+    const usersValue = node("span", "account-user-count", String(users.length));
+    usersValue.title = users.length ? `Observed Linux users: ${users.map((user) => user.username).join(", ")}`
+      : "No consumer Linux users are currently mapped to this account";
+    usersCell.append(usersValue);
     row.append(usersCell);
 
     const chatsCell = node("td", "chats-cell");
     const chatStatus = accountLogic.accountChatStatus(account);
     if (chatStatus.kind === "active") {
-      appendDisclosure(
-        chatsCell,
-        accountLogic.chatStateSummary(chatStatus.chats),
-        chatStatus.chats.map((chat) => chatDetail(account, chat, true)),
-        "chat-list-item",
-        accountLogic.disclosureKey(account, "active-chats"),
-      );
+      const partialCoverage = users.some((user) => user.activeChatsKnown !== true);
+      const active = node("span", "chat-coverage", `${partialCoverage ? "≥" : ""}${chatStatus.chats.length}`);
+      active.title = `${chatStatus.chats.length} observed active Codex chats${partialCoverage ? "; some users have not reported coverage" : ""}. Select the account for tasks.`;
+      chatsCell.append(active);
     } else if (chatStatus.kind === "unknown") {
-      const unknown = node("span", "chat-coverage unknown", "Unknown");
+      const unknown = node("span", "chat-coverage unknown", "?");
+      unknown.append(node("span", "visually-hidden", " Unknown active-chat coverage"));
       unknown.title = "At least one consumer did not report active-chat coverage";
       chatsCell.append(unknown);
     } else if (chatStatus.kind === "empty") {
-      chatsCell.append(node("span", "chat-coverage", accountLogic.chatStateSummary([])));
+      chatsCell.append(node("span", "chat-coverage", "0"));
     } else {
       const unavailable = node("span", "unavailable-value", "—");
       unavailable.title = "No consumer users are mapped to this account";
@@ -902,25 +940,16 @@ function renderAccountSummary(accounts) {
     }
     row.append(chatsCell);
 
-    const presentation = statusPresentation(account);
-    const stateCell = node("td", "state-cell");
-    stateCell.append(node("span", `status-pill ${presentation.className}`.trim(), presentation.label));
-    row.append(stateCell);
-
-    const observedValue = accountLogic.observedTimestamp(account.observedAt, account.lastSeenAt);
-    const observedCell = node("td", "observed-cell", relativeTime(observedValue));
-    observedCell.dataset.accountObserved = account.accountKey;
-    observedCell.dataset.relativeTime = observedValue === null ? "" : new Date(observedValue).toISOString();
-    row.append(observedCell);
     labelTableRow(row, ACCOUNT_SORT_COLUMNS);
+    Array.from(row.children).forEach((cell, index) => { cell.dataset.shortLabel = ["Account", "left", "reset", "rc", "cr", "tok", "u", "ch"][index]; });
     body.append(row);
   });
 
   if (accounts.length === 0) {
     const emptyRow = node("tr", "empty-row");
-    const emptyCell = node("td", "empty-cell", localunitarityOnly
-      ? "No matching localunitarity Gmail accounts"
-      : "No accounts available");
+    const emptyCell = node("td", "empty-cell", accountSearch.value.trim()
+      ? "No accounts match this account, user or task filter" : localunitarityOnly
+        ? "No matching localunitarity Gmail accounts" : "No accounts available");
     emptyCell.colSpan = ACCOUNT_SORT_COLUMNS.length;
     emptyRow.append(emptyCell);
     body.append(emptyRow);
@@ -944,7 +973,7 @@ function renderAccountSummary(accounts) {
   }
   totalCell.append(totalValue);
   const totalRemainder = node("td", "lifetime-total-remainder");
-  totalRemainder.colSpan = 4;
+  totalRemainder.colSpan = ACCOUNT_SORT_COLUMNS.length - ACCOUNT_SORT_COLUMNS.findIndex((column) => column.key === "lifetime") - 1;
   totalRow.append(totalLabel, totalCell, totalRemainder);
   foot.append(totalRow);
 
@@ -952,6 +981,147 @@ function renderAccountSummary(accounts) {
   accountsRoot.replaceChildren(table);
   accountsRoot.setAttribute("aria-busy", "false");
   restoreTableFocus(accountsRoot, focusedDisclosureKey, focusedHeaderKey);
+  if (focusedAccountKey) {
+    const target = Array.from(accountsRoot.querySelectorAll("button[data-account-select]"))
+      .find((button) => button.dataset.accountSelect === focusedAccountKey)
+      || accountsRoot.querySelector('button[aria-pressed="true"]');
+    if (target) target.focus({ preventScroll: true });
+  }
+}
+
+function selectAccount(accountKey, focus = false) {
+  const account = currentStatus && currentStatus.accounts.find((candidate) => candidate.accountKey === accountKey);
+  if (!account) return;
+  if (!displayedAccounts().some((candidate) => candidate.accountKey === accountKey)) {
+    accountSearch.value = "";
+    if (localunitarityOnly && !accountLogic.matchesLocalunitarityAccount(account)) {
+      localunitarityOnly = false;
+      localunitarityFilter.checked = false;
+    }
+  }
+  selectedAccountKey = accountKey;
+  preferredAccountKey = accountKey;
+  lastAccountSignature = "";
+  lastInspectorSignature = "";
+  renderCapacity();
+  if (focus) {
+    const button = Array.from(accountsRoot.querySelectorAll("button[data-account-select]"))
+      .find((candidate) => candidate.dataset.accountSelect === accountKey);
+    if (button) {
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "nearest", behavior: "auto" });
+    }
+  }
+  screenReaderStatus.textContent = `Selected ${accountLabel(account)}. Account details show observed Linux users and active Codex chats.`;
+}
+
+function renderAccountInspector(accounts) {
+  const account = accounts.find((candidate) => candidate.accountKey === selectedAccountKey);
+  accountInspector.hidden = !account;
+  if (!account) {
+    accountInspectorContent.replaceChildren();
+    return;
+  }
+  const focused = document.activeElement;
+  const focusedOther = focused && accountInspector.contains(focused) && focused.dataset.inspectAccount;
+  const focusedDisclosure = accountLogic.focusedDisclosureKey(focused);
+  accountLogic.snapshotDisclosureStates(openDisclosureKeys, accountInspector.querySelectorAll("details[data-disclosure-key]"));
+  const fragment = document.createDocumentFragment();
+  const metadata = node("div", "account-inspector-meta");
+  const metric = (label, value) => {
+    const item = node("span");
+    item.append(`${label} `, node("strong", "", value));
+    metadata.append(item);
+  };
+  metric("Plan", titleCase(accountPlan(account)) || "Unknown");
+  const usage = canonicalMainUsage(account);
+  metric("Weekly usage", usage ? usageLabel(usage.usedPercent) : "Not reported");
+  const activeReset = anchoredReset(account);
+  if (activeReset && activeReset.resetsAt) metric("Next reset", formatClock(activeReset.resetsAt));
+  else if (usage && isFloatingUnusedWindow(account, usage)) metric("Next reset", "Starts on next use");
+  else metric("Next reset", "Not reported");
+  const anchor = anchorStatus(account);
+  if (anchor) metric("Tracker", anchor.label);
+  metric("State", statusPresentation(account).label);
+  const observedValue = accountLogic.observedTimestamp(account.observedAt, account.lastSeenAt);
+  const observed = node("span", "account-inspector-observed", "Observed ");
+  const observedTime = node("span", "", relativeTime(observedValue));
+  observedTime.dataset.accountObserved = account.accountKey;
+  observedTime.dataset.relativeTime = observedValue === null ? "" : new Date(observedValue).toISOString();
+  observedTime.title = observedValue === null ? "No account observation" : formatClock(observedValue, false);
+  observed.append(observedTime);
+  metadata.append(observed);
+  fragment.append(metadata);
+  const balance = accountLogic.usageCreditsPresentation(account);
+  const notes = node("p", "account-inspector-notes", `${balance.detail}${/[.!?]$/.test(balance.detail) ? "" : "."}`);
+  const resetCredits = resetCreditsAvailable(account);
+  notes.append(` Earned reset credits: ${resetCredits === null ? "not reported" : resetCredits}.`);
+  const lifetime = formattedInteger(account.lifetimeTokens);
+  if (lifetime !== "—") notes.append(` Lifetime: ${lifetime} Codex tokens for the account.`);
+  fragment.append(notes);
+  const list = node("div", "account-activity-list");
+  const consumers = consumerUsers(account);
+  const chats = accountLogic.accountChats(account);
+  const knownUsernames = new Set(consumers.map((user) => user.username));
+  consumers.forEach((user) => {
+    const row = node("div", "account-activity-row");
+    const userIdentity = node("span", "account-activity-user", user.username || "Unknown Linux user");
+    if (user.stale) userIdentity.append(node("span", "warning", " · stale"));
+    const version = accountLogic.codexVersion(user);
+    const source = node("span", "account-activity-source", version === "—" ? "Version unknown" : `Codex ${version}`);
+    source.title = "Last observed Codex CLI version for this Linux user; the launching application is not reported";
+    const coverage = accountLogic.userChatStatus(account, user);
+    const count = node("span", `account-activity-count${coverage.kind === "unknown" ? " warning" : ""}`,
+      coverage.kind === "unknown" ? "Unknown" : `${coverage.chats.length} active`);
+    count.title = coverage.kind === "unknown" ? "This user has not reported active-chat coverage" : "Observed active Codex chats";
+    const links = node("span", "account-activity-links");
+    const otherAccounts = currentStatus.accounts.filter((other) => other.accountKey !== account.accountKey &&
+      consumerUsers(other).some((candidate) => candidate.username === user.username));
+    otherAccounts.forEach((other, index) => {
+      if (index === 0) links.append("Also ");
+      else links.append(" / ");
+      const button = node("button", "quiet-button account-link", accountLabel(other));
+      button.type = "button";
+      button.dataset.inspectAccount = other.accountKey;
+      button.setAttribute("aria-label", `${user.username} is also observed on ${accountLabel(other)}. Inspect account.`);
+      button.addEventListener("click", () => selectAccount(other.accountKey, true));
+      links.append(button);
+    });
+    row.append(userIdentity, source, count, links);
+    if (coverage.chats.length) {
+      const tasks = node("div", "account-activity-tasks");
+      appendDisclosure(tasks, `${coverage.chats.length} active task${coverage.chats.length === 1 ? "" : "s"}`,
+        coverage.chats.map((chat) => chatDetail(account, chat)), "chat-list-item", `${accountLogic.userChatDisclosureKey(account, user)}:inspector`);
+      row.append(tasks);
+    }
+    list.append(row);
+  });
+  const unmapped = chats.filter((chat) => !knownUsernames.has(chat.username));
+  if (unmapped.length) {
+    const row = node("div", "account-activity-row account-activity-unattributed");
+    row.append(node("span", "account-activity-user warning", "Unmapped activity"),
+      node("span", "account-activity-source", "No matching current Linux user"),
+      node("span", "account-activity-count", `${unmapped.length} active`));
+    const tasks = node("div", "account-activity-tasks");
+    appendDisclosure(tasks, "Observed tasks", unmapped.map((chat) => chatDetail(account, chat, true)),
+      "chat-list-item", `${account.accountKey}:inspector:unmapped`);
+    row.append(tasks);
+    list.append(row);
+  }
+  if (!consumers.length && !unmapped.length) list.append(node("p", "account-inspector-notes", "No consumer Linux users are currently mapped to this account. Tracker users are shown through tracker health."));
+  fragment.append(list);
+  const coverageMissing = consumers.filter((user) => user.activeChatsKnown !== true);
+  if (coverageMissing.length) fragment.append(node("p", "account-inspector-notes warning", `Chat coverage is unavailable for ${coverageMissing.map((user) => user.username).join(", ")}. Observed active chats are a minimum, not a complete inventory.`));
+  fragment.append(node("p", "account-inspector-notes", "Users here are Linux usernames. Activity reports do not identify individual people or distinguish T3 from other Codex clients."));
+  accountInspectorHeading.textContent = `Selected / ${accountLabel(account)}`;
+  accountInspectorContent.replaceChildren(fragment);
+  restoreTableFocus(accountInspectorContent, focusedDisclosure, "");
+  if (focusedOther) {
+    const target = Array.from(accountInspector.querySelectorAll("button[data-inspect-account]"))
+      .find((button) => button.dataset.inspectAccount === focusedOther);
+    if (target) target.focus({ preventScroll: true });
+    else accountsRoot.querySelector('button[aria-pressed="true"]')?.focus({ preventScroll: true });
+  }
 }
 
 function userStatusPresentation(user) {
@@ -998,7 +1168,7 @@ function renderUserMapping(accounts) {
   USER_SORT_COLUMNS.forEach((column) => {
     headingRow.append(sortableHeading(column, userColumnSort, (key) => {
       userColumnSort = accountLogic.nextColumnSort(userColumnSort, key);
-      render();
+      renderCapacity();
       screenReaderStatus.textContent = columnSortAnnouncement("User to account mapping", USER_SORT_COLUMNS, userColumnSort);
     }));
   });
@@ -1443,11 +1613,11 @@ function updateCapacityFreshness() {
   const accounts = new Map(currentStatus.accounts.map((account) => [account.accountKey, account]));
   const users = new Map((currentStatus.unassignedUsers || []).map((user) => [user.username, user]));
   currentStatus.accounts.forEach((account) => (account.users || []).forEach((user) => users.set(user.username, user)));
-  accountsRoot.querySelectorAll("[data-account-observed]").forEach((element) => {
+  [accountsRoot, accountInspector].forEach((root) => root.querySelectorAll("[data-account-observed]").forEach((element) => {
     const account = accounts.get(element.dataset.accountObserved);
     const observed = accountLogic.observedTimestamp(account && account.observedAt, account && account.lastSeenAt);
     setData(element, "relativeTime", observed === null ? "" : new Date(observed).toISOString());
-  });
+  }));
   if (sectionOpen(userMappingSection)) {
     userMappingRoot.querySelectorAll("[data-user-observed]").forEach((element) => {
       const user = users.get(element.dataset.userObserved);
@@ -1466,7 +1636,7 @@ function updateCapacityFreshness() {
       }
     });
   }
-  [accountsRoot, ...(sectionOpen(userMappingSection) ? [userMappingRoot] : [])].forEach((root) => {
+  [accountsRoot, accountInspector, ...(sectionOpen(userMappingSection) ? [userMappingRoot] : [])].forEach((root) => {
     root.querySelectorAll("[data-chat-account]").forEach((element) => {
       const account = accounts.get(element.dataset.chatAccount);
       const chat = accountLogic.accountChats(account)[Number(element.dataset.chatIndex)];
@@ -1495,6 +1665,12 @@ function renderCapacity() {
   if (accountSignature !== lastAccountSignature) {
     renderAccountSummary(accounts);
     lastAccountSignature = accountSignature;
+  }
+  const inspectorSignature = JSON.stringify([selectedAccountKey, accountSignature,
+    renderLogic.userMappingSignature(currentStatus.accounts, [], {})]);
+  if (inspectorSignature !== lastInspectorSignature) {
+    renderAccountInspector(accounts);
+    lastInspectorSignature = inspectorSignature;
   }
   const mappingSignature = renderLogic.userMappingSignature(accounts, currentStatus.unassignedUsers, {
     ...options, sort: userColumnSort, hideDummyUsers, observedSort: userColumnSort.some((column) => column.key === "observed"),
@@ -1531,10 +1707,11 @@ function renderCapacity() {
 
 function updateClockText() {
   if (document.hidden) return;
-  const roots = activeDashboardTab === "storage" ? [storagePanel] : [accountsRoot,
+  const roots = activeDashboardTab === "storage" ? [storagePanel] : [accountsRoot, accountInspector,
     ...(sectionOpen(userMappingSection) ? [userMappingRoot] : []), ...(sectionOpen(timelineSection) ? [timelineRoot] : [])];
   roots.forEach((root) => {
     root.querySelectorAll("[data-countdown]").forEach((element) => setText(element, countdown(element.dataset.countdown)));
+    root.querySelectorAll("[data-compact-countdown]").forEach((element) => setText(element, compactCountdown(element.dataset.compactCountdown)));
     root.querySelectorAll("[data-relative-time]").forEach((element) => setText(element, relativeTime(element.dataset.relativeTime)));
     root.querySelectorAll("[data-index-elapsed-start]").forEach((element) => {
       const started = Date.parse(element.dataset.indexElapsedStart);
@@ -1865,7 +2042,8 @@ function renderFilesystemQuota(user, label) {
   const shared = label === "shared";
   const wrapper = node("section", "storage-quota-root");
   wrapper.append(node("h4", "storage-quota-label", shared ? "Shared · user-owned space" : "Home · ZFS dataset"));
-  wrapper.append(node("code", "storage-root-path", root && root.path || `/${shared ? "shared" : "home"}/${user.username}`));
+  wrapper.append(node("code", "storage-root-path", shared ? `/shared · owned by ${user.username}`
+    : root && root.path || `/home/${user.username}`));
   const metrics = node("div", "storage-quota-metrics");
   metrics.append(storageMetric(shared ? "User-owned used" : "ZFS used", storageLogic.quotaMeasurement(root, "usedBytes")),
     storageTextMetric(shared ? "User quota" : "Home quota", storageLogic.quotaLimitText(root)),
@@ -1875,7 +2053,7 @@ function renderFilesystemQuota(user, label) {
     const quota = storageLogic.quotaMeasurement(root, "quotaBytes");
     if (quota !== null) wrapper.append(storageBar(storageLogic.quotaMeasurement(root, "usedBytes"), quota));
     const scope = shared
-      ? "Counts files owned by this Linux user across the shared dataset, not just the directory below."
+      ? "Counts files owned by this Linux user anywhere in /shared. Directory location and file ownership are independent."
       : "Authoritative filesystem accounting, independent of the directory scan below.";
     wrapper.append(node("p", "storage-quota-copy", scope));
     if (storageLogic.quotaUnlimited(root)) {
@@ -2012,8 +2190,8 @@ function renderStorageShared() {
   const wrapper = storageDisclosure(storageKey("host", "shared", "", "dataset"), "storage-user storage-common-card", true);
   const summary = node("summary", "storage-user-summary");
   const identity = node("span", "storage-user-identity");
-  identity.append(node("span", "storage-username", "/shared · host storage"),
-    node("span", "storage-account", "All users · live ZFS accounting"));
+  identity.append(node("span", "storage-username", "Dataset /shared"),
+    node("span", "storage-account", "Live ZFS accounting"));
   const stale = storageLogic.quotaIsStale(shared);
   const known = storageLogic.quotaMeasurement(quota, "usedBytes") !== null;
   const freshness = node("span", "storage-freshness");
@@ -2022,28 +2200,17 @@ function renderStorageShared() {
     storageObserved(shared && shared.filesystemQuota && shared.filesystemQuota.observedAt, "No dataset report"));
   summary.append(identity, storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
     storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")),
-    storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")), freshness);
+    storageMetric("Available", storageLogic.quotaFree(quota)), freshness);
   const content = node("div", "storage-user-content");
-  content.append(node("p", "storage-root-meta", "Snapshots cover /shared as a whole and cannot be assigned to individual users. Per-user directory sizes exclude snapshots. Total used also includes child datasets and reservations, when present."));
-  const entries = storageLogic.sharedDirectoryEntries(storageStatus.users, storageSearch.value);
-  const visible = showAllSharedDirectories ? entries : entries.slice(0, 8);
-  const heading = node("div", "storage-breakdown-heading");
-  heading.append(node("h3", "storage-breakdown-title", "Directory breakdown · cached indexes"),
-    node("span", "storage-root-meta", `${visible.length} of ${entries.length} matching shared directories`));
-  content.append(heading);
-  content.append(node("p", "storage-root-meta", "Expand a user directory to browse its largest indexed folders. Configured users only, ranked by cached allocated size; unknown sizes come last. Index dates vary, so these estimates may differ from live ZFS accounting."));
-  visible.forEach(({ user, root }) => content.append(renderStorageRoot(user, root,
-    { view: "shared-overview", label: user.username, open: false, showFreshness: true })));
-  if (!entries.length) content.append(node("p", "storage-empty", storageSearch.value.trim()
-    ? "No shared directories match this user or directory search." : "No users are configured for directory reporting."));
-  if (entries.length > 8) {
-    const more = node("button", "quiet-button", showAllSharedDirectories ? "Show largest 8 directories" : `Show all ${entries.length} directories`);
-    more.type = "button";
-    more.dataset.sharedDirectoryToggle = "true";
-    more.setAttribute("aria-expanded", String(showAllSharedDirectories));
-    more.addEventListener("click", () => { showAllSharedDirectories = !showAllSharedDirectories; renderStorage(true); });
-    content.append(more);
+  const accounting = node("div", "storage-quota-metrics");
+  accounting.append(storageMetric("Total used", storageLogic.quotaMeasurement(quota, "usedBytes")));
+  for (const [label, field] of [["Child datasets", "childDatasetBytes"], ["Unused reservation", "reservationBytes"]]) {
+    const value = storageLogic.quotaMeasurement(quota, field);
+    if (value !== null && value > 0) accounting.append(storageMetric(label, value));
   }
+  content.append(accounting);
+  content.append(node("p", "storage-root-meta", "Snapshots belong to the dataset. Cached directory estimates below exclude snapshots and have independent index dates."));
+  content.append(sharedDirectoryBrowser.render({ users: storageStatus.users, search: storageSearch.value }));
   wrapper.append(summary, content);
   storageSharedRoot.replaceChildren(wrapper);
 }
@@ -2052,7 +2219,7 @@ function renderStorageCommon() {
   const common = storageStatus && storageStatus.common;
   const quota = storageLogic.commonQuotaRoot(common);
   const root = storageLogic.commonRoot(common);
-  const wrapper = storageDisclosure(storageKey("host", "common", "", "dataset"), "storage-user storage-common-card", true);
+  const wrapper = storageDisclosure(storageKey("host", "common", "", "dataset"), "storage-user storage-common-card", false);
   const summary = node("summary", "storage-user-summary");
   const identity = node("span", "storage-user-identity");
   identity.append(node("span", "storage-username", "/common · host storage"),
@@ -2245,7 +2412,9 @@ function renderStorageUser(user) {
   const biggest = storageLogic.largestDirectory(user);
   if (biggest) {
     const label = storageLogic.hasDucIndex(user) ? "Largest indexed directory" : "Largest directory in complete scans";
-    identity.append(node("span", "storage-biggest", `${label}: ${biggest.root.label}/${biggest.entry.path} · ${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
+    const path = biggest.entry.path.startsWith("/") ? biggest.entry.path
+      : `${biggest.root.path || `/${biggest.root.label}/${user.username}`}/${biggest.entry.path}`;
+    identity.append(node("span", "storage-biggest", `${label}: ${path} · ${storageLogic.formatBytes(biggest.entry.allocatedBytes)}`));
   }
   const freshness = node("span", "storage-freshness storage-quota-freshness");
   const badgeText = !user.filesystemQuota ? "Awaiting quota" : !quotaKnown ? "Quota unavailable" : quotaStale ? "Stale quota" : "ZFS accounting";
@@ -2266,7 +2435,20 @@ function renderStorageUser(user) {
   content.append(scanHeading);
   const roots = storageLogic.roots(user);
   if (roots.length) {
-    roots.forEach((root) => content.append(renderStorageRoot(user, root)));
+    roots.filter((root) => root.label !== "shared").forEach((root) => content.append(renderStorageRoot(user, root)));
+    if (sharedRoot) {
+      const browse = node("button", "quiet-button storage-browse-shared", `Browse /shared/${user.username} above ↑`);
+      browse.type = "button";
+      browse.addEventListener("click", () => {
+        storageSearch.value = "";
+        const shared = storageSharedRoot.querySelector("details");
+        if (shared) shared.open = true;
+        sharedDirectoryBrowser.navigate(user.username);
+        storageSharedRoot.scrollIntoView({ block: "start", behavior: scrollBehavior(true) });
+        sharedDirectoryBrowser.restoreFocus();
+      });
+      content.append(browse);
+    }
     if (!roots.some((root) => root.label === "home") || !roots.some((root) => root.label === "shared")) {
       content.append(node("p", "storage-root-meta", "A configured directory is missing from this snapshot; its size is unknown."));
     }
@@ -2313,6 +2495,7 @@ function renderStorage(force = false) {
     const progress = storageLogic.indexProgress(root, storageLastRenderAt);
     if (progress) storageProgressRenderedStates.set(root.path, progress.state);
   });
+  sharedDirectoryBrowser.restoreFocus();
   if (focusedKey) {
     const target = storageDisclosureFocusTarget(focusedKey, focusedInShared);
     if (target) target.focus({ preventScroll: true });
@@ -2400,7 +2583,7 @@ function setDashboardTab(tab, updateHash = false) {
   if (updateHash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${activeDashboardTab}`);
   if (showStorage) fetchStorage();
   else {
-    render();
+    renderCapacity();
     fetchStatus();
     fetchHistory();
   }
@@ -2420,6 +2603,60 @@ function setDashboardTab(tab, updateHash = false) {
     setDashboardTab(destination === 1 ? "storage" : "capacity", true);
   });
 });
+accountSearch.addEventListener("input", renderCapacity);
+ACCOUNT_SORT_COLUMNS.forEach((column) => {
+  const option = node("option", "", column.label);
+  option.value = column.key;
+  accountColumnPicker.append(option);
+});
+accountColumnPicker.addEventListener("change", () => {
+  accountColumnSort = accountColumnPicker.value === "default" ? [] : accountLogic.nextColumnSort(accountColumnSort, accountColumnPicker.value);
+  renderCapacity();
+  screenReaderStatus.textContent = columnSortAnnouncement("Account overview", ACCOUNT_SORT_COLUMNS, accountColumnSort);
+});
+accountSortReverse.addEventListener("click", () => {
+  if (!accountColumnSort.length) return;
+  accountColumnSort = accountLogic.nextColumnSort(accountColumnSort, accountColumnSort[0].key);
+  renderCapacity();
+  screenReaderStatus.textContent = columnSortAnnouncement("Account overview", ACCOUNT_SORT_COLUMNS, accountColumnSort);
+});
+accountsRoot.addEventListener("click", (event) => {
+  if (event.target.closest("button, a, input, select, summary")) return;
+  const row = event.target.closest("tr[data-account-key]");
+  if (row) selectAccount(row.dataset.accountKey, true);
+});
+accountsRoot.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || !event.target.matches("button[data-account-select]")) return;
+  const buttons = Array.from(accountsRoot.querySelectorAll("button[data-account-select]"));
+  const index = buttons.indexOf(event.target);
+  const destination = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+    : ["ArrowDown", "j"].includes(event.key) ? Math.min(buttons.length - 1, index + 1)
+    : ["ArrowUp", "k"].includes(event.key) ? Math.max(0, index - 1) : null;
+  if (destination === null || !buttons[destination]) return;
+  event.preventDefault();
+  selectAccount(buttons[destination].dataset.accountSelect, true);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest("input, select, textarea, [contenteditable=true]")) return;
+  if (event.key === "1" || event.key === "2") {
+    event.preventDefault();
+    setDashboardTab(event.key === "1" ? "capacity" : "storage", true);
+    (event.key === "1" ? capacityTab : storageTab).focus();
+  } else if (event.key === "/") {
+    event.preventDefault();
+    (activeDashboardTab === "storage" ? storageSearch : accountSearch).focus();
+  }
+});
+function applyDashboardPalette(value) {
+  const palette = ["graphite", "amber", "paper"].includes(value) ? value : "graphite";
+  document.documentElement.dataset.dashboardPalette = palette;
+  dashboardPalette.value = palette;
+}
+try { applyDashboardPalette(window.localStorage.getItem("codex-dashboard-palette")); } catch (_) { applyDashboardPalette("graphite"); }
+dashboardPalette.addEventListener("change", () => {
+  applyDashboardPalette(dashboardPalette.value);
+  try { window.localStorage.setItem("codex-dashboard-palette", dashboardPalette.value); } catch (_) { /* Preferences remain usable without browser storage. */ }
+});
 storageSearch.addEventListener("input", renderStorage);
 storageSort.addEventListener("change", () => renderStorage(true));
 storageRefresh.addEventListener("click", fetchStorage);
@@ -2437,7 +2674,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 [userMappingSection, timelineSection].filter(Boolean).forEach((section) => {
-  section.addEventListener("toggle", () => { if (section.open) render(); });
+  section.addEventListener("toggle", () => { if (section.open) renderCapacity(); });
 });
 
 earlierButton.addEventListener("click", () => {
@@ -2450,7 +2687,7 @@ nowButton.addEventListener("click", () => setTimelineToNow(true));
 
 localunitarityFilter.addEventListener("change", () => {
   localunitarityOnly = localunitarityFilter.checked;
-  render();
+  renderCapacity();
   screenReaderStatus.textContent = `${selectionCount.textContent}. ${localunitarityOnly
     ? "Localunitarity Gmail filter enabled."
     : "All Codex accounts shown."}`;
@@ -2458,7 +2695,7 @@ localunitarityFilter.addEventListener("change", () => {
 
 dummyUserFilter.addEventListener("change", () => {
   hideDummyUsers = dummyUserFilter.checked;
-  render();
+  renderCapacity();
   screenReaderStatus.textContent = `${userMappingCount.textContent}. Dummy users ${hideDummyUsers ? "hidden" : "shown"}.`;
 });
 
@@ -2466,7 +2703,7 @@ sortModeButton.addEventListener("click", () => {
   sortMode = sortMode === "priority" ? "alphabetical" : "priority";
   accountColumnSort = [];
   userColumnSort = [];
-  render();
+  renderCapacity();
   screenReaderStatus.textContent = sortMode === "priority"
     ? `Priority sorting enabled by ${priorityBasis === "reset" ? "soonest weekly reset" : "most quota remaining"}.`
     : "Alphabetical sorting enabled.";
@@ -2480,7 +2717,7 @@ priorityBasisInputs.forEach((input) => {
     priorityBasis = input.value === "reset" ? "reset" : "remaining";
     accountColumnSort = [];
     userColumnSort = [];
-    render();
+    renderCapacity();
     screenReaderStatus.textContent = `Priority ordering now uses ${priorityBasis === "reset"
       ? "soonest weekly reset"
       : "most quota remaining"}.`;

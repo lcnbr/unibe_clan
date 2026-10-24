@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,6 +95,30 @@ func TestStaticDashboardPutsFilteredAccountOverviewFirst(t *testing.T) {
 	} {
 		if !strings.Contains(page, required) {
 			t.Fatalf("dashboard page is missing %q", required)
+		}
+	}
+}
+
+func TestDashboardEmbedsAndServesLocalFonts(t *testing.T) {
+	assets := web.Files()
+	fonts, err := fs.Glob(assets, "assets/fonts/*.woff2")
+	if err != nil || len(fonts) == 0 {
+		t.Fatalf("bundled dashboard fonts: %v, %v", fonts, err)
+	}
+	state, _ := New([]Identity{{Username: "codex", UID: 123}}, time.Minute)
+	handler := testHTTPHandler(t, HTTPHandler{Hub: state, Assets: assets})
+	for _, font := range fonts {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/"+font, nil)
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "font/woff2" {
+			t.Fatalf("%s: status %d, MIME %q", font, response.Code, response.Header().Get("Content-Type"))
+		}
+		if !strings.HasPrefix(response.Body.String(), "wOF2") {
+			t.Fatalf("%s is not a WOFF2 font", font)
+		}
+		if !strings.Contains(response.Header().Get("Content-Security-Policy"), "font-src 'self'") {
+			t.Fatalf("%s must keep fonts same-origin", font)
 		}
 	}
 }

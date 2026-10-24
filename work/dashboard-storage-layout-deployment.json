@@ -1,0 +1,26 @@
+{
+  "deployedAt": "2026-10-24T15:53:37.185Z",
+  "sourceChange": "ptswlwzw",
+  "package": "/nix/store/603ja026bhjq0183j6fg7klx2iaiigp8-codex-usage-dashboard-0.1.0",
+  "system": "/nix/store/f31wa9hn2mbsmbcf8365r7r1njfb4xr0-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "previousSystem": "/nix/store/fyn40ynqwgngpmxx6y0dgdq4379plysr-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "changes": [
+    "Storage toolbar moved out of the negative-margin section caption; field labels stay with their controls.",
+    "User storage metrics top-align and share a two-line label height so values line up."
+  ],
+  "checks": {
+    "nodeTests": 126,
+    "goTests": "Passed package checks",
+    "review": "No additional source-proven overlaps",
+    "liveWidths": [
+      320,
+      390,
+      900,
+      1280,
+      1714
+    ],
+    "liveAssets": "Exact source comparisons passed",
+    "liveLayout": "Controls clear section border and each other; metric values align; no horizontal overflow"
+  },
+  "artifacts": "/tmp/dashboard-storage-layout-deployment/"
+}

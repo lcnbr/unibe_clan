@@ -1,0 +1,29 @@
+{
+  "deployedAt": "2026-10-24T15:22:13.058Z",
+  "sourceChange": "znvoqntq",
+  "package": "/nix/store/fagdaf74vbyb9hmr39zdzmk7mm0br8ki-codex-usage-dashboard-0.1.0",
+  "system": "/nix/store/27wq3f067vjai53p2xksq73p41m4pwwg-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "previousSystem": "/nix/store/3f7k1sa3xcdzzwa5j26k9b8vanb2vcn8-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "changes": [
+    "Default account inspector shows exact credits and per-user activity only; metadata, versions and explanatory copy remain in Account details.",
+    "Mobile row explicitly labels quota as left; detailed quota uses the same remainingPercent accessor.",
+    "Inline header margin is reset with a selector that outranks the generic fieldset caption rule, and the redundant inline heading is hidden."
+  ],
+  "checks": {
+    "nodeTests": 126,
+    "goTests": "Passed in Nix package checks",
+    "browserWidths": [
+      320,
+      390,
+      1280
+    ],
+    "openStateAndFocus": "Verified through refresh and responsive remount",
+    "liveAssets": "Exact source comparisons passed",
+    "liveQuota": "Row and details both showed 47% left",
+    "liveHeader": "display none; margin-top 0px",
+    "liveDefaultDetails": "Exact credits, observed user activity, Account details disclosure",
+    "consoleErrors": 0,
+    "networkErrors": 0
+  },
+  "artifacts": "/tmp/dashboard-details-deployment/"
+}

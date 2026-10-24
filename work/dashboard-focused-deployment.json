@@ -1,0 +1,33 @@
+{
+  "deployedAt": "2026-10-24T15:06:37.963Z",
+  "sourceChange": "nnylstwm 83bcfa09",
+  "package": "/nix/store/hgbc181hmg9mp65lj5vg6wlc4cy1dib5-codex-usage-dashboard-0.1.0",
+  "system": "/nix/store/3f7k1sa3xcdzzwa5j26k9b8vanb2vcn8-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "previousSystem": "/nix/store/8y4cdcxpwpx1ghvyk7l629mqi72r9k2l-nixos-system-itphlies-26.11.20260823.56c02bc",
+  "deployment": "Scoped replaceDependency on the previous live system; test, verify, then persistent switch with rollback trap.",
+  "checks": {
+    "nodeTests": 126,
+    "goTests": "Passed in package checkPhase",
+    "locales": [
+      "de_DE.UTF-8",
+      "ar_EG.UTF-8"
+    ],
+    "browserWidths": [
+      320,
+      390,
+      1280
+    ],
+    "focusTransitions": "Three 390→1280→390 cycles passed with open state and task-summary focus preserved",
+    "liveAssets": "HTML, app, storage browser, and both modified stylesheets match reviewed source exactly",
+    "liveBrowser": "320px account and storage views fit; inline exact balance and apparent-size disclosures work; no console or network errors"
+  },
+  "resumedIndexes": [
+    "codex-storage-collector-external.service"
+  ],
+  "artifacts": "/tmp/dashboard-focused-deployment/",
+  "notes": [
+    "First activation rolled back because the copied deployment check expected the old openProgressKeys identifier. The check was updated to openDisclosureKeys and exact source-asset comparisons; retry succeeded.",
+    "Index services were paused only for the rollout and resumed asynchronously by the wrapper EXIT trap. Cached indexes were retained.",
+    "No NixOS configuration evaluation or unrelated configuration changes were deployed."
+  ]
+}

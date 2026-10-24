@@ -1,0 +1,111 @@
+/* One quota surface spans the entire summary row, including cell/row padding.
+   The table continues to own column sizing and all accessible data/controls. */
+:root {
+  --quota-sage: #b3d4a0;
+  --quota-amber: #e0b05a;
+  --quota-red: #ff7a73;
+}
+[data-dashboard-palette="amber"] {
+  --quota-sage: #e7bb74;
+  --quota-amber: #ffb693;
+}
+[data-dashboard-palette="paper"] {
+  --quota-sage: #315e3f;
+  --quota-amber: #87520c;
+  --quota-red: #a1382a;
+}
+.account-table tbody tr.quota-account-row {
+  --quota-fill: var(--quota-sage);
+  color: var(--text);
+  background: linear-gradient(to right, var(--quota-fill) 0 var(--quota-left), var(--panel) var(--quota-left) 100%);
+}
+.account-table tbody tr.quota-account-row[data-quota-state="warning"] { --quota-fill: var(--quota-amber); }
+.account-table tbody tr.quota-account-row[data-quota-state="danger"] { --quota-fill: var(--quota-red); }
+.account-table tbody tr.quota-account-row[data-quota-state="unknown"] {
+  background: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--muted) 10%, transparent) 8px 9px), var(--panel);
+}
+.account-table tbody tr.quota-account-row:is(:hover, [data-selected="true"]) {
+  background: linear-gradient(to right, var(--quota-fill) 0 var(--quota-left), var(--panel) var(--quota-left) 100%);
+}
+.account-table tbody tr.quota-account-row[data-quota-state="unknown"]:is(:hover, [data-selected="true"]) {
+  background: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--muted) 10%, transparent) 8px 9px), var(--panel);
+}
+.account-table tbody tr.quota-account-row :is(th, td),
+.account-table tbody tr.quota-account-row:is(:hover, [data-selected="true"]) :is(th, td) {
+  color: var(--text);
+  background: transparent;
+}
+.account-table tbody tr.quota-account-row[data-selected="true"] {
+  outline: 1px solid #11150f;
+  outline-offset: -1px;
+  box-shadow: inset 0 0 0 2px #fffdf5;
+}
+.account-table tbody tr.quota-account-row:focus-within {
+  outline: 2px solid #11150f;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px #fffdf5;
+}
+.account-table tbody tr.quota-account-row[data-selected="true"] .quota-cell-content * { color: inherit; }
+.account-table tbody tr.quota-account-row .quota-cell-content {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.account-table tbody tr.quota-account-row .quota-cell-ink {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  clip-path: inset(0 calc(100% - var(--quota-clip, 0px)) 0 0);
+  color: var(--quota-ink);
+  /* Opaque backing prevents the base glyphs showing through antialiased ink. */
+  background: var(--quota-fill);
+  pointer-events: none;
+  user-select: none;
+}
+.account-table tbody tr.quota-account-row[data-selected="true"] .quota-cell-ink { color: var(--quota-ink); }
+.account-table tbody tr.quota-account-row .quota-cell-ink * { color: inherit; pointer-events: none; }
+.account-table tbody tr.quota-account-row .quota-cell-label { display: none; }
+.account-table tbody tr.quota-account-row td[data-label]::before { display: none; }
+.account-table tbody tr.quota-account-row .quota-display {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  color: inherit;
+}
+.account-table tbody tr.quota-account-row .quota-percent { width: auto; }
+.account-table tbody tr.quota-account-row .quota-left-label { display: inline; font-size: 11px; font-weight: 400; }
+.account-table tbody tr.quota-account-row .quota-unknown { flex-wrap: wrap; max-width: 100%; white-space: normal; }
+.account-table tbody tr.quota-account-row .quota-copy-expanded::before { transform: rotate(90deg); }
+.account-table tbody tr.quota-account-row :focus-visible {
+  outline: 1px solid #11150f;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px #fffdf5;
+}
+
+@media (max-width: 760px) {
+  .account-table tbody tr.quota-account-row .quota-cell-label {
+    display: block;
+    margin: 0 0 3px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.4;
+    font-weight: 400;
+  }
+  .account-table tbody tr.quota-account-row .quota-cell-ink .quota-cell-label { color: inherit; }
+  .account-table tbody tr.quota-account-row .remaining-cell .quota-display { display: inline-flex; }
+  .account-table tbody tr.quota-account-row .quota-display { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quota-account-row, .quota-account-row * { transition: none; animation: none; }
+}
+@media (forced-colors: active) {
+  .account-table tbody tr.quota-account-row[data-quota-state],
+  .account-table tbody tr.quota-account-row[data-quota-state]:is(:hover, [data-selected="true"]) { color: CanvasText; background: Canvas; }
+  .account-table tbody tr.quota-account-row .quota-cell-ink { display: none; }
+  .account-table tbody tr.quota-account-row :is(th, td),
+  .account-table tbody tr.quota-account-row:is(:hover, [data-selected="true"]) :is(th, td) { color: CanvasText; }
+  .account-table tbody tr.quota-account-row[data-quota-state="unknown"] { border: 1px dashed GrayText; }
+  .account-table tbody tr.quota-account-row:is([data-selected="true"], :focus-within),
+  .account-table tbody tr.quota-account-row :focus-visible { outline-color: Highlight; box-shadow: none; }
+}

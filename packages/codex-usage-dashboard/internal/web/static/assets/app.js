@@ -41,6 +41,7 @@ const accountOptionsCount = document.getElementById("account-options-count");
 const accountLogic = window.AccountLogic;
 const storageLogic = window.StorageLogic;
 const renderLogic = window.RenderLogic;
+const quotaRows = window.QuotaRows.create(accountsRoot);
 const userMappingSection = document.getElementById("user-mapping-section");
 const timelineSection = document.getElementById("timeline-section");
 const clockFormatter = new Intl.DateTimeFormat(undefined, {
@@ -406,16 +407,7 @@ function resetCreditsAvailable(account) {
 }
 
 function remainingPercent(account) {
-  const usage = canonicalMainUsage(account);
-  if (!usage) {
-    return null;
-  }
-  const reported = Number(usage.remainingPercent);
-  if (usage.remainingPercent !== null && usage.remainingPercent !== undefined && Number.isFinite(reported)) {
-    return Math.max(0, Math.min(100, reported));
-  }
-  const used = Number(usage.usedPercent);
-  return Number.isFinite(used) ? Math.max(0, Math.min(100, 100 - used)) : null;
+  return window.QuotaRows.remainingFromUsage(canonicalMainUsage(account));
 }
 
 function priorityFacts(account) {
@@ -506,16 +498,18 @@ function compactCountdown(value) {
 
 function appendQuotaComparison(parent, remaining, used, label) {
   const presentation = accountLogic.remainingQuotaMeter(remaining, used);
-  const wrapper = node("span", `quota-display ${presentation.state || ""}`.trim());
-  const filled = Math.max(0, Math.min(8, Math.round(presentation.remaining / 12.5)));
-  const meter = node("span", "quota-character-meter", "━".repeat(filled) + "·".repeat(8 - filled));
-  meter.setAttribute("aria-hidden", "true");
+  const wrapper = node("span", "quota-display");
   const value = node("strong", "quota-percent", accountLogic.quotaRemainingLabel(remaining));
   wrapper.title = `${label}: ${presentation.valueText}`;
-  value.setAttribute("aria-label", wrapper.title);
+  value.setAttribute("role", "meter");
+  value.setAttribute("aria-label", label);
+  value.setAttribute("aria-valuemin", "0");
+  value.setAttribute("aria-valuemax", "100");
+  value.setAttribute("aria-valuenow", String(remaining));
+  value.setAttribute("aria-valuetext", presentation.valueText);
   const leftLabel = node("span", "quota-left-label", "left");
   leftLabel.setAttribute("aria-hidden", "true");
-  wrapper.append(meter, value, leftLabel);
+  wrapper.append(value, leftLabel);
   parent.append(wrapper);
 }
 
@@ -815,6 +809,7 @@ function renderAccountSummary(accounts) {
   head.append(headingRow);
 
   const body = node("tbody");
+  const quotaRecords = [];
   sortedAccounts.forEach((account) => {
     const row = node("tr");
     row.dataset.accountKey = account.accountKey;
@@ -862,7 +857,10 @@ function renderAccountSummary(accounts) {
     const remainingCell = node("td", "remaining-cell");
     const remaining = remainingPercent(account);
     if (remaining === null) {
-      remainingCell.append(node("span", "unavailable-value", "—"));
+      const unknown = node("span", "quota-display quota-unknown unavailable-value");
+      unknown.append(node("strong", "quota-percent", "?"), node("span", "quota-left-label", "unknown"));
+      unknown.setAttribute("aria-label", `Weekly quota remaining for ${email} is unknown`);
+      remainingCell.append(unknown);
     } else {
       appendQuotaComparison(remainingCell, remaining, usage && usage.usedPercent, `Remaining weekly quota for ${email}`);
     }
@@ -960,18 +958,7 @@ function renderAccountSummary(accounts) {
 
     labelTableRow(row, ACCOUNT_SORT_COLUMNS);
     Array.from(row.children).forEach((cell, index) => { cell.dataset.shortLabel = ["Account", "left", "reset", "rc", "credits", "tokens", "users", "chats"][index]; });
-    if (remaining !== null) {
-      const presentation = accountLogic.remainingQuotaMeter(remaining, usage && usage.usedPercent);
-      const barCell = node("td", "quota-mobile-meter-cell");
-      barCell.colSpan = ACCOUNT_SORT_COLUMNS.length;
-      barCell.setAttribute("aria-hidden", "true");
-      const track = node("span", `quota-mobile-meter ${presentation.state || ""}`.trim());
-      const fill = node("span", "quota-mobile-meter-fill");
-      fill.style.width = `${presentation.remaining}%`;
-      track.append(fill);
-      barCell.append(track);
-      row.append(barCell);
-    }
+    quotaRecords.push(window.QuotaRows.decorateRow(row, remaining));
     body.append(row);
     if (account.accountKey === selectedAccountKey && account.accountKey === expandedMobileAccountKey) {
       const detailRow = node("tr", "account-inspector-row");
@@ -1016,6 +1003,7 @@ function renderAccountSummary(accounts) {
 
   table.append(caption, head, body, foot);
   accountsRoot.replaceChildren(table);
+  quotaRows.mount(quotaRecords);
   mountAccountInspector();
   accountsRoot.setAttribute("aria-busy", "false");
   restoreTableFocus(accountsRoot, focusedDisclosureKey, focusedHeaderKey);
@@ -1779,6 +1767,7 @@ function updateClockText() {
       setText(element, storageLogic.formatElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000))));
     });
   });
+  if (activeDashboardTab === "capacity") quotaRows.syncText();
   if (activeDashboardTab === "storage") updateCleanupControls();
   if (currentStatus && activeDashboardTab === "capacity") {
     setText(updatedAt, relativeTime(currentStatus.generatedAt));
@@ -2716,6 +2705,7 @@ function applyDashboardPalette(value) {
   const palette = ["graphite", "amber", "paper"].includes(value) ? value : "graphite";
   document.documentElement.dataset.dashboardPalette = palette;
   dashboardPalette.value = palette;
+  quotaRows.refresh();
 }
 try { applyDashboardPalette(window.localStorage.getItem("codex-dashboard-palette")); } catch (_) { applyDashboardPalette("graphite"); }
 dashboardPalette.addEventListener("change", () => {

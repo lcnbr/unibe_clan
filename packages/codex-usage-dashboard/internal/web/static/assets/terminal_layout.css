@@ -22,11 +22,6 @@
 .account-email-mobile, .account-row-reset { display: none; }
 .usage-credits-compact, .account-inspector-row, .account-mobile-note { display: none; }
 .quota-left-label { display: none; }
-.account-table tbody td.quota-mobile-meter-cell { display: none; }
-.quota-mobile-meter { display: block; height: 3px; color: var(--lime); background: color-mix(in srgb, currentColor 18%, transparent); }
-.quota-mobile-meter-fill { display: block; height: 3px; background: currentColor; }
-.quota-mobile-meter:is(.warn, .warning, .low) { color: var(--amber); }
-.quota-mobile-meter:is(.danger, .error) { color: var(--red); }
 .account-inspector-balance { margin: 0 0 8px; color: var(--muted); }
 .account-inspector-balance strong { color: var(--text); font-weight: 400; }
 .account-inspector-reset-credits { display: none; }
@@ -104,14 +99,12 @@
   .account-table tbody .remaining-cell .quota-display { display: grid; grid-template-columns: auto auto; justify-content: end; align-items: baseline; gap: 4px; font-size: 16px; }
   .quota-left-label { display: inline; font-size: 11px; font-weight: 400; }
   .quota-percent { font-size: inherit; font-weight: 500; line-height: 1.4; }
-  .quota-character-meter { display: none; }
   .account-row-reset { display: block; margin-top: 1px; font-size: 11px; color: inherit; text-align: right; line-height: 1.4; }
   .account-table tbody tr .reset-credits-cell { display: none; }
   .account-table tbody .usage-credits-cell { grid-column: 1; grid-row: 2; }
   .account-table tbody .lifetime-cell { grid-column: 2; grid-row: 2; }
   .account-table tbody .users-cell { grid-column: 3; grid-row: 2; }
   .account-table tbody .chats-cell { grid-column: 4; grid-row: 2; }
-  .account-table tbody td.quota-mobile-meter-cell { display: block; grid-column: 1 / -1; grid-row: 3; height: 3px; margin: 0; padding: 0; }
   .account-table tbody td[data-label]::before { content: attr(data-short-label); margin: 0 0 3px; font-size: 11px; line-height: 1.4; }
   .account-table tbody tr :is(th, td) { font-size: 13px; line-height: 1.4; }
   .account-table tbody :is(.reset-credits-value, .usage-credits-value, .lifetime-value, .account-user-count, .chat-coverage, .unavailable-value) { font-size: 13px; line-height: 1.4; font-weight: 400; }

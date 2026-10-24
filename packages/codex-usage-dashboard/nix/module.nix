@@ -30,6 +30,10 @@ let
   runtimePath = "/run/${runtimeDirectory}";
   stateDirectory = "codex-usage-dashboard";
   historyPath = "/var/lib/${stateDirectory}/account-history.json";
+  noticeGroup = "codex-reset-notices";
+  noticeStateDirectory = "codex-reset-notices";
+  noticeStatePath = "/var/lib/${noticeStateDirectory}";
+  noticeCollector = "codex-reset-notice-collector";
   storageIndexLock = "/run/codex-storage-index.lock";
   storageIndexSlice = "codex-storage-index.slice";
   validStorageIndexMaxAge =
@@ -184,6 +188,8 @@ let
   userHome = user: config.users.users.${user}.home;
   userGroup = user: config.users.users.${user}.group;
   codexHome = user: "${userHome user}/.codex";
+  noticeUserHome = if userExists cfg.notices.user then userHome cfg.notices.user else "/nonexistent";
+  noticeCodexHome = "${noticeUserHome}/.codex";
   storageUsers = builtins.filter (
     user: userExists user && config.users.users.${user}.isNormalUser
   ) cfg.users;
@@ -218,6 +224,8 @@ let
       historyPath
       "--history-retention"
       "8784h"
+      "--notices-file"
+      (if cfg.notices.enable then "${noticeStatePath}/notices.json" else "")
     ]
     ++ concatMap (user: [
       "--anchor"
@@ -552,6 +560,19 @@ in
       description = "Unix socket used by collectors to submit snapshots.";
     };
 
+    notices = {
+      enable = mkEnableOption "optional confirmed Codex reset notices collected with gpt-6-luna";
+      user = mkOption {
+        type = types.str;
+        default = "lcnbr";
+        description = ''
+          Existing normal user whose authenticated .codex directory supplies
+          OAuth to the reset notice worker. No new credentials are generated.
+          The CLI may refresh this user's authentication in place.
+        '';
+      };
+    };
+
     storage = {
       enable = mkOption {
         type = types.bool;
@@ -720,6 +741,17 @@ in
   config = mkIf cfg.enable (mkMerge [
     {
       assertions = [
+        {
+          assertion =
+            !cfg.notices.enable
+            || (
+              userExists cfg.notices.user
+              && config.users.users.${cfg.notices.user}.isNormalUser
+              && noticeUserHome == "/home/${cfg.notices.user}"
+              && cfg.notices.user != serviceUser
+            );
+          message = "Reset notices require an existing normal OAuth user with a conventional /home/<username> home";
+        }
         {
           assertion =
             !cfg.storage.common.enable
@@ -990,7 +1022,7 @@ in
             ExecStart = serverCommand;
             User = serviceUser;
             Group = ingestGroup;
-            SupplementaryGroups = [ activityGroup ];
+            SupplementaryGroups = [ activityGroup ] ++ lib.optionals cfg.notices.enable [ noticeGroup ];
 
             Restart = "always";
             RestartSec = "5s";
@@ -1139,6 +1171,96 @@ in
           };
         };
     }
+
+    (mkIf cfg.notices.enable {
+      users.groups.${noticeGroup}.members = [ serviceUser ];
+
+      # This independent timer deliberately stays outside codex-usage-* and
+      # never submits usage, activity, quota or history data to the dashboard.
+      systemd.services.${noticeCollector} = {
+        description = "Collect and classify confirmed Codex quota reset notices";
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ] ++ cfg.homePreparationRequires;
+        unitConfig = {
+          RequiresMountsFor = [ noticeCodexHome ];
+          ConditionPathIsDirectory = noticeCodexHome;
+        };
+        # The user's profile is hidden; the pinned CLI does not bundle bwrap.
+        path = [ pkgs.bubblewrap ];
+        environment = {
+          HOME = noticeUserHome;
+          CODEX_HOME = noticeCodexHome;
+        };
+        serviceConfig = commonHardening // {
+          Type = "oneshot";
+          User = cfg.notices.user;
+          Group = noticeGroup;
+          ExecStart = escapeShellArgs [
+            dashboardBin
+            "reset-notice-collector"
+            "--state-dir"
+            noticeStatePath
+            "--codex-bin"
+            codexBin
+            "--feed-url"
+            "https://nitter.mie.foundation/thsottiaux/with_replies/rss"
+            "--analysis-timeout"
+            "90s"
+            "--max-posts"
+            "12"
+          ];
+          StateDirectory = noticeStateDirectory;
+          StateDirectoryMode = "0750";
+          UMask = "0077";
+          # A real login UID also owns unrelated interactive IPC objects.
+          RemoveIPC = false;
+          ProtectHome = "tmpfs";
+          BindPaths = [ noticeCodexHome ];
+          # OAuth refresh replaces auth.json atomically in the bound directory.
+          ReadWritePaths = [ noticeCodexHome ];
+          WorkingDirectory = "/tmp";
+          # Empty rather than permission-denied: Codex can probe for optional
+          # admin requirements without loading the dashboard's managed hooks.
+          TemporaryFileSystem = [
+            "/etc/codex:ro"
+            "${runtimePath}:ro"
+            "/run/codex-safe-cleanup:ro"
+          ];
+          InaccessiblePaths = [
+            "-/var/lib/${stateDirectory}"
+            "-/common"
+            "-/shared"
+          ];
+          # Codex's explicit read-only sandbox uses unprivileged bubblewrap
+          # user/mount/PID/network namespaces. Do not inherit the blanket ban.
+          RestrictNamespaces = false;
+          # The CLI sandbox can use openat2; this filter blocks that syscall
+          # even when it only requests read-only O_PATH metadata access.
+          RestrictSUIDSGID = false;
+          RestrictAddressFamilies = [
+            "AF_UNIX"
+            "AF_INET"
+            "AF_INET6"
+          ];
+          # Up to twelve sequential 90-second analyses plus feed/context fetches.
+          TimeoutStartSec = "30min";
+          TimeoutStopSec = "10s";
+          KillMode = "control-group";
+        };
+      };
+
+      systemd.timers.${noticeCollector} = {
+        description = "Periodically refresh optional Codex reset notices";
+        wantedBy = [ "timers.target" ];
+        timerConfig = {
+          OnBootSec = "2min";
+          OnUnitInactiveSec = "10min";
+          AccuracySec = "30s";
+          Persistent = true;
+          Unit = "${noticeCollector}.service";
+        };
+      };
+    })
 
     (mkIf cfg.tailscale.enable {
       services.tailscale.enable = true;

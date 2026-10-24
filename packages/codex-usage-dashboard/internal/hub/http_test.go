@@ -7,12 +7,15 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/model"
+	"codex-usage-dashboard/internal/notices"
 	"codex-usage-dashboard/internal/web"
 )
 
@@ -242,6 +245,113 @@ func TestHistoryEndpointIsReadOnlyAndOmitsAccountIdentity(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusMethodNotAllowed || response.Header.Get("Allow") != "GET" {
 		t.Fatalf("POST history status = %d Allow %q", response.StatusCode, response.Header.Get("Allow"))
+	}
+}
+
+func TestNoticesEndpointReturnsOnlyCachedSnapshot(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	resetAt := now.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "notices.json")
+	snapshot := notices.Snapshot{
+		SchemaVersion: 1, UpdatedAt: now, LastFetchedAt: &now,
+		LastAnalyzedAt: &now, LatestPostAt: &now, CoverageSince: &now,
+		Status: "pending", PendingPosts: 2, AnalyzedPosts: 3,
+		Notices: []notices.Notice{{
+			ID: "reset-1234567890123456789", Summary: "Codex quota reset announced",
+			Timing: "In one hour", Audience: "Codex users",
+			PublishedAt: now, ExpiresAt: resetAt, ResetAt: &resetAt,
+			Sources: []notices.Source{{ID: "1234567890123456789", Quote: "We will reset Codex limits",
+				URL: "https://xxcancel.com/thsottiaux/status/1234567890123456789"}},
+		}},
+	}
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cache := notices.Open(path)
+	if err := cache.Refresh(now); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := New([]Identity{{Username: "codex", UID: 123}}, time.Minute)
+	handler := testHTTPHandler(t, HTTPHandler{Hub: state, Notices: cache})
+
+	for _, changeFile := range []func() error{
+		func() error { return os.WriteFile(path, []byte("invalid replacement"), 0600) },
+		func() error { return os.Remove(path) },
+	} {
+		if err := changeFile(); err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/notices?path=/etc/passwd&refresh=true", nil)
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+			t.Fatalf("notices response = %d, type %q", response.Code, response.Header().Get("Content-Type"))
+		}
+		if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatal("notices endpoint bypassed security headers")
+		}
+		var got notices.Snapshot
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != "pending" || got.Stale || got.PendingPosts != 2 || got.AnalyzedPosts != 3 || len(got.Notices) != 1 ||
+			got.Notices[0].Sources[0].URL != snapshot.Notices[0].Sources[0].URL || got.Notices[0].ResetAt == nil {
+			t.Fatalf("unexpected cached notices response: %s", response.Body.String())
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if len(fields) != 11 {
+			t.Fatalf("unexpected API shape: %s", response.Body.String())
+		}
+		for _, key := range []string{"schemaVersion", "updatedAt", "lastFetchedAt", "lastAnalyzedAt", "latestPostAt", "coverageSince", "status", "pendingPosts", "analyzedPosts", "notices", "stale"} {
+			if _, ok := fields[key]; !ok {
+				t.Fatalf("missing %s from %s", key, response.Body.String())
+			}
+		}
+	}
+}
+
+func TestNoticesEndpointDisabledUnavailableAndReadOnly(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		cache  *notices.Cache
+		status string
+		stale  bool
+	}{
+		{"nil", nil, "disabled", false},
+		{"disabled", notices.Open(""), "disabled", false},
+		{"missing", notices.Open(filepath.Join(t.TempDir(), "missing.json")), "unavailable", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler := testHTTPHandler(t, HTTPHandler{Notices: test.cache})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/notices", nil))
+			var snapshot notices.Snapshot
+			if err := json.Unmarshal(response.Body.Bytes(), &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusOK || snapshot.Status != test.status || snapshot.Stale != test.stale || snapshot.Notices == nil || len(snapshot.Notices) != 0 {
+				t.Fatalf("optional feed response = %d %s", response.Code, response.Body.String())
+			}
+			for _, method := range []string{http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete} {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequest(method, "http://127.0.0.1/api/v1/notices", nil))
+				if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Allow") != "GET" {
+					t.Fatalf("%s notices response = %d Allow %q", method, response.Code, response.Header().Get("Allow"))
+				}
+			}
+			response = httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://attacker.example/api/v1/notices", nil))
+			if response.Code != http.StatusMisdirectedRequest {
+				t.Fatalf("foreign host notices response = %d", response.Code)
+			}
+		})
 	}
 }
 

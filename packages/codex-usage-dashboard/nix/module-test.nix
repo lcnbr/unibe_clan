@@ -229,6 +229,7 @@ let
             storage.zfs.enable = true;
             storage.common.enable = true;
             cleanup.enable = true;
+            notices.enable = true;
             codexVersionTargets = extraCodexVersionTargets;
             allowedHosts = [ "itphlies.tailb3264.ts.net" ];
             publicAccess = {
@@ -256,6 +257,12 @@ let
 
   cfg = machine.config;
   dashboard = cfg.systemd.services.codex-usage-dashboard;
+  noticeCollector = cfg.systemd.services.codex-reset-notice-collector;
+  noticeTimer = cfg.systemd.timers.codex-reset-notice-collector;
+  failedNoticeAssertions =
+    settings:
+    builtins.filter (entry: !entry.assertion && lib.hasPrefix "Reset notices require" entry.message)
+      (machine.extendModules { modules = [ settings ]; }).config.assertions;
   homePreparation = cfg.systemd.services.codex-dashboard-home-preparation;
   publicProxy = cfg.systemd.services.codex-dashboard-public-proxy;
   publicFunnel = cfg.systemd.services.codex-dashboard-public-funnel;
@@ -432,6 +439,75 @@ let
     );
 
   checks = [
+    {
+      assertion =
+        let
+          unit = noticeCollector.serviceConfig;
+        in
+        unit.Type == "oneshot"
+        && unit.User == "lcnbr"
+        && unit.Group == "codex-reset-notices"
+        && cfg.users.groups.codex-reset-notices.members == [ "codex-usage-dashboard" ]
+        && unit.StateDirectory == "codex-reset-notices"
+        && unit.StateDirectoryMode == "0750"
+        && unit.UMask == "0077"
+        && unit.RemoveIPC == false
+        && unit.NoNewPrivileges
+        && unit.ProtectSystem == "strict"
+        && unit.ProtectHome == "tmpfs"
+        && unit.BindPaths == [ "/home/lcnbr/.codex" ]
+        && unit.ReadWritePaths == [ "/home/lcnbr/.codex" ]
+        && unit.PrivateTmp
+        && unit.WorkingDirectory == "/tmp"
+        && unit.RestrictNamespaces == false
+        && unit.RestrictSUIDSGID == false
+        &&
+          unit.TemporaryFileSystem == [
+            "/etc/codex:ro"
+            "/run/codex-usage-dashboard:ro"
+            "/run/codex-safe-cleanup:ro"
+          ]
+        && builtins.elem pkgs.bubblewrap noticeCollector.path
+        && builtins.elem "-/var/lib/codex-usage-dashboard" unit.InaccessiblePaths
+        && unit.TimeoutStartSec == "30min"
+        && unit.KillMode == "control-group"
+        && noticeCollector.environment.HOME == "/home/lcnbr"
+        && noticeCollector.environment.CODEX_HOME == "/home/lcnbr/.codex"
+        && noticeCollector.unitConfig.RequiresMountsFor == [ "/home/lcnbr/.codex" ]
+        && !(builtins.elem "codex-usage-dashboard.service" noticeCollector.requires)
+        && lib.hasInfix "reset-notice-collector --state-dir /var/lib/codex-reset-notices --codex-bin ${codexPackagePath}/bin/codex --feed-url https://nitter.mie.foundation/thsottiaux/with_replies/rss --analysis-timeout 90s --max-posts 12" unit.ExecStart
+        && lib.hasInfix "--notices-file /var/lib/codex-reset-notices/notices.json" dashboard.serviceConfig.ExecStart;
+      message = "reset notices must reuse only the selected OAuth home, allow auth refresh and CLI sandbox namespaces, isolate dashboard hooks/state and publish through a separate reader group";
+    }
+    {
+      assertion =
+        noticeTimer.wantedBy == [ "timers.target" ]
+        && noticeTimer.timerConfig.OnBootSec == "2min"
+        && noticeTimer.timerConfig.OnUnitInactiveSec == "10min"
+        && noticeTimer.timerConfig.Persistent
+        && noticeTimer.timerConfig.Unit == "codex-reset-notice-collector.service";
+      message = "the independent reset notice timer must be enabled at boot with a ten-minute inactive interval";
+    }
+    {
+      assertion =
+        let
+          defaults = (storageValidationMachine { }).config;
+        in
+        !defaults.services.codexUsageDashboard.notices.enable
+        && !(defaults.systemd.services ? codex-reset-notice-collector)
+        && !(defaults.systemd.timers ? codex-reset-notice-collector)
+        && !(defaults.users.groups ? codex-reset-notices)
+        && lib.hasInfix "--notices-file ''" defaults.systemd.services.codex-usage-dashboard.serviceConfig.ExecStart;
+      message = "reset notices must remain opt-in with the server reader disabled and no collector, group or timer by default";
+    }
+    {
+      assertion = builtins.all (settings: failedNoticeAssertions settings != [ ]) [
+        { services.codexUsageDashboard.notices.user = "nonexistent-user"; }
+        { services.codexUsageDashboard.notices.user = "codex-usage-dashboard"; }
+        { users.users.lcnbr.home = lib.mkForce "/srv/lcnbr"; }
+      ];
+      message = "reset notices must reject missing, service and nonconventional OAuth home identities";
+    }
     {
       assertion = builtins.all (entry: entry.assertion) cfg.assertions;
       message = "the evaluated NixOS configuration has a failed assertion";
@@ -831,7 +907,11 @@ let
       assertion =
         dashboard.serviceConfig.User == "codex-usage-dashboard"
         && dashboard.serviceConfig.Group == "codex-usage-dashboard"
-        && dashboard.serviceConfig.SupplementaryGroups == [ "users" ]
+        &&
+          dashboard.serviceConfig.SupplementaryGroups == [
+            "users"
+            "codex-reset-notices"
+          ]
         && cfg.users.users.codex-usage-dashboard.isSystemUser;
       message = "the dashboard must use its dedicated identity plus the activity socket group";
     }

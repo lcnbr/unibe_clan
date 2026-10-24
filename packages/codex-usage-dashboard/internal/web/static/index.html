@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/assets/styles.css">
   <link rel="stylesheet" href="/assets/terminal_layout.css">
   <link rel="stylesheet" href="/assets/storage_focused.css">
+  <link rel="stylesheet" href="/assets/notices.css">
 </head>
 <body>
   <div class="page-shell">
@@ -33,6 +34,8 @@
         <button id="capacity-tab" class="dashboard-tab" type="button" role="tab" aria-controls="capacity-panel" aria-selected="true"><span aria-hidden="true">[1] </span>Accounts</button>
         <button id="storage-tab" class="dashboard-tab" type="button" role="tab" aria-controls="storage-panel" aria-selected="false" tabindex="-1"><span aria-hidden="true">[2] </span>Storage</button>
       </div>
+
+      <section id="reset-notices" class="reset-notices" aria-label="Reset announcements" aria-live="polite" tabindex="-1" hidden></section>
 
       <div id="capacity-panel" role="tabpanel" aria-labelledby="capacity-tab">
 
@@ -191,6 +194,7 @@
   <script src="/assets/storage_logic.js" defer></script>
   <script src="/assets/storage_browser.js" defer></script>
   <script src="/assets/render_logic.js" defer></script>
+  <script src="/assets/notices.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </body>
 </html>

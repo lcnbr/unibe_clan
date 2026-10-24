@@ -2815,6 +2815,7 @@ if ("ResizeObserver" in window) {
   }).observe(timelineRoot);
 }
 
+window.ResetNotices.start(document.getElementById("reset-notices"));
 setDashboardTab(storageLogic.tabFromHash(window.location.hash));
 connectEvents();
 window.setInterval(updateClockText, 1000);

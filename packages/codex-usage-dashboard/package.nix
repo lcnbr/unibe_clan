@@ -33,11 +33,13 @@ buildGoModule rec {
     node --check internal/web/static/assets/storage_browser.js
     node --check internal/web/static/assets/render_logic.js
     node --check internal/web/static/assets/app.js
+    node --check internal/web/static/assets/notices.js
     node --test internal/web/account_logic_test.cjs
     node --test internal/web/storage_logic_test.cjs
     node --test internal/web/storage_browser_test.cjs
     node --test internal/web/render_logic_test.cjs
     node --test internal/web/layout_test.cjs
+    node --test internal/web/notices_test.cjs
     runHook postCheck
   '';
 

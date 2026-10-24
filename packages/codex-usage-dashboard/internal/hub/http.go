@@ -13,6 +13,7 @@ import (
 	"codex-usage-dashboard/internal/cleanup"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/model"
+	"codex-usage-dashboard/internal/notices"
 )
 
 type HTTPHandler struct {
@@ -21,6 +22,7 @@ type HTTPHandler struct {
 	Assets        fs.FS
 	AllowedHosts  []string
 	Cleanup       *cleanup.Manager
+	Notices       *notices.Cache
 	eventSequence *atomic.Uint64
 	sseSlots      chan struct{}
 }
@@ -40,6 +42,7 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/api/v1/status", h.status)
 	mux.HandleFunc("/api/v1/history", h.history)
+	mux.HandleFunc("/api/v1/notices", h.notices)
 	mux.HandleFunc("/api/v1/storage", h.storage)
 	mux.HandleFunc("/api/v1/cleanup", h.cleanup)
 	mux.HandleFunc("/api/v1/events", h.events)
@@ -56,6 +59,15 @@ func (h HTTPHandler) Handler() (http.Handler, error) {
 		mux.HandleFunc("/", h.index)
 	}
 	return securityHeaders(allowedHosts.handler(mux)), nil
+}
+
+func (h HTTPHandler) notices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(h.Notices.Snapshot(time.Now().UTC()))
 }
 
 // Storage is an independent cached feed. HTTP requests never touch the

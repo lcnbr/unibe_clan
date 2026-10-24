@@ -24,6 +24,7 @@ import (
 	"codex-usage-dashboard/internal/collector"
 	usagehistory "codex-usage-dashboard/internal/history"
 	"codex-usage-dashboard/internal/hub"
+	"codex-usage-dashboard/internal/notices"
 	"codex-usage-dashboard/internal/quota"
 	"codex-usage-dashboard/internal/storage"
 	"codex-usage-dashboard/internal/web"
@@ -66,6 +67,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runCleanupWorker(ctx, args[1:], stderr)
 	case "filesystem-quota-collector":
 		return runFilesystemQuotaCollector(ctx, args[1:], stderr)
+	case "reset-notice-collector":
+		return notices.RunCollector(ctx, args[1:], stdout, stderr)
 	case "hook-report":
 		return runHookReport(ctx, args[1:], os.Stdin, stdout, stderr)
 	case "version", "--version", "-version":
@@ -88,6 +91,7 @@ func printUsage(writer io.Writer) {
   codex-usage-dashboard common-storage-collector [options]
   codex-usage-dashboard cleanup-worker [options]
   codex-usage-dashboard filesystem-quota-collector [options]
+  codex-usage-dashboard reset-notice-collector [options]
   codex-usage-dashboard hook-report --socket PATH
   codex-usage-dashboard version
 
@@ -211,6 +215,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	activityLease := flags.Duration("activity-lease", 30*time.Minute, "active-turn expiry without a hook event")
 	staleAfter := flags.Duration("stale-after", 90*time.Second, "age after which last-good data is stale")
 	historyFile := flags.String("history-file", "", "absolute file for retained reset history (empty keeps history in memory)")
+	noticesFile := flags.String("notices-file", "/var/lib/codex-reset-notices/notices.json", "absolute optional reset notice file (empty disables notices)")
 	historyRetention := flags.Duration("history-retention", 366*24*time.Hour, "completed reset history retention")
 	maxPayload := flags.Int64("max-payload", 64<<10, "maximum snapshot size in bytes")
 	demo := flags.Bool("demo", false, "seed preview-only account data")
@@ -273,6 +278,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if *historyFile != "" && !filepath.IsAbs(*historyFile) {
 		return errors.New("history file must be an absolute path")
+	}
+	if *noticesFile != "" && !filepath.IsAbs(*noticesFile) {
+		return errors.New("notices file must be an absolute path")
 	}
 	if *maxPayload < 1024 || *maxPayload > 1<<20 {
 		return errors.New("max-payload must be between 1024 and 1048576 bytes")
@@ -343,6 +351,8 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if *demo {
 		state.SeedDemo()
 	}
+	resetNotices := notices.Open(*noticesFile)
+	_ = resetNotices.Refresh(time.Now().UTC())
 
 	allowedHosts := append([]string{listenHost}, additionalAllowedHosts...)
 	handler, err := (hub.HTTPHandler{
@@ -351,6 +361,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		Assets:       web.Files(),
 		AllowedHosts: allowedHosts,
 		Cleanup:      cleanupManager,
+		Notices:      resetNotices,
 	}).Handler()
 	if err != nil {
 		return err
@@ -402,6 +413,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	serviceCtx, cancelServices := context.WithCancel(ctx)
 	defer cancelServices()
+	go resetNotices.Run(serviceCtx, 15*time.Second)
 	errC := make(chan error, 5)
 	go func() { errC <- ingest.Serve(serviceCtx) }()
 	go func() { errC <- activityIngest.Serve(serviceCtx) }()

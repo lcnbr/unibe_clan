@@ -48,6 +48,32 @@ presentations keep their DOM; timestamp freshness is updated separately, and
 history work is invalidated only by relevant data or view changes. Secondary
 views are not drawn until opened. Date and number formatters are reused.
 
+### Reset announcements
+
+The optional `services.codexUsageDashboard.notices.enable` worker checks Tibo's
+`@thsottiaux` RSS feed, including replies, using the public mirror listed by
+XXCancel. Every newly discovered authored post is queued durably and classified
+with `gpt-6-luna`; unchanged posts are not analyzed again. The host timer runs
+ten minutes after each completed pass and respects the feed's forty-minute TTL.
+RSS is a bounded recent feed, so collection does not guarantee a complete
+historical timeline or immediate delivery of new posts.
+
+Only explicit upcoming Codex quota-reset announcements produce a banner, with
+the stated audience, timing, and `https://xxcancel.com/thsottiaux/status/...`
+source links. Replies need verified thread context. Speculation, requests,
+completed resets and account-specific support credits do not produce upcoming
+notices. Pending analyses suppress notices until the queue is caught up;
+corrections and expiry retire them. Announcements never change observed quota,
+account reset times, balances or reset history.
+
+`notices.user` selects an existing OAuth-authenticated Linux user. Its isolated
+worker invokes the pinned CLI with a read-only sandbox, disabled tools and
+ephemeral sessions; credentials remain in that user's bound `.codex` directory.
+Private queue state is mode 0600, while the independent dashboard reader receives
+only the mode-0640 notice snapshot through a dedicated group. HTTP requests read
+cached memory and never fetch posts or run inference. Collection failures are
+shown as delayed checks, rather than a claim that no reset is coming.
+
 ### Storage
 
 Rows default to largest `/shared/<username>` directory first, using the cached
@@ -946,6 +972,7 @@ non-configurable bandwidth limits.
 | `GET /api/v1/cleanup` | Enabled accounts and safe-cleanup job status; read-only |
 | `POST /api/v1/cleanup` | Explicitly confirmed same-origin `uv-prune` for a configured account; no arbitrary paths |
 | `GET /api/v1/history` | Private account-keyed reset history without account emails |
+| `GET /api/v1/notices` | Cached reset announcements and independent collection freshness |
 | `GET /api/v1/events` | Server-Sent Events, including initial state and updates |
 | `GET /healthz` | Process health without account data |
 

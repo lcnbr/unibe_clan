@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Capacity & storage — terminal direction</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;background:transparent}*{box-sizing:border-box}[hidden]{display:none!important}
+#tui-showcase{color:var(--foreground,#ddd);font:12px/1.5 system-ui,sans-serif}
+.tui-options{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.tui-options label{display:flex;align-items:center;gap:7px}
+.tui-options select{font:12px system-ui,sans-serif;background:var(--background,#141414);color:var(--foreground,#ddd);border:1px solid var(--border,#777);border-radius:4px;padding:7px;min-height:36px}
+.tui-stage{container-type:inline-size;container-name:tui}
+.term{
+ --term-bg:#181c1c;--term-text:#d8e0d9;--term-dim:#9caaa0;--term-rule:#46534c;--term-accent:#b3d4a0;--term-link:#8acbd0;--term-warn:#edc17d;--term-selected:#b3d4a0;--term-selected-text:#182019;--term-hover:#252e29;--term-font:'JetBrains Mono',monospace;
+ color-scheme:dark;background:var(--term-bg);color:var(--term-text);font:12px/1.6 var(--term-font);padding:20px 16px;border-radius:var(--radius,10px);min-width:0;font-variant-numeric:tabular-nums;
+}
+.term[data-palette=amber]{--term-bg:#201d17;--term-text:#ece0c7;--term-dim:#b7aa92;--term-rule:#5d513b;--term-accent:#e7bb74;--term-link:#bfc9a1;--term-warn:#ffb693;--term-selected:#e7bb74;--term-selected-text:#292012;--term-hover:#332b20}
+.term[data-palette=paper]{--term-bg:#f3f1e8;--term-text:#29382d;--term-dim:#5c6b5e;--term-rule:#9ba694;--term-accent:#315e3f;--term-link:#1b6870;--term-warn:#87520c;--term-selected:#315e3f;--term-selected-text:#f6f5eb;--term-hover:#e4e8dc;color-scheme:light}
+.term[data-font=plex]{--term-font:'IBM Plex Mono',monospace}
+.term button,.term input{font:inherit;color:inherit}
+.term button{background:transparent;border:0;padding:0;cursor:pointer}
+.term :focus-visible{outline:2px solid var(--term-link);outline-offset:3px}
+.term-top{display:flex;gap:12px;justify-content:space-between;align-items:baseline;margin-bottom:14px}
+.term-title{font-size:14px;font-weight:500;letter-spacing:-.3px}
+.term-title::before{content:'▰ ';color:var(--term-accent)}
+.term-host{font-size:11px;color:var(--term-dim);white-space:nowrap}
+.term-nav{display:flex;gap:4px;border-top:1px solid var(--term-rule);border-bottom:1px solid var(--term-rule);padding:7px 0;margin-bottom:16px}
+.term-nav button{padding:4px 9px;color:var(--term-dim)}
+.term-nav button[aria-pressed=true]{background:var(--term-accent);color:var(--term-selected-text)}
+.term-nav button:hover{box-shadow:inset 0 -1px var(--term-link)}
+.term-nav .term-key{opacity:.75}
+.term-panel{min-width:0;margin:0 0 15px;border:1px solid var(--term-rule);padding:9px 10px 10px}
+.term-panel legend{padding:0 7px;color:var(--term-accent);font-size:11px}
+.term-toolbar{display:flex;gap:14px;justify-content:space-between;align-items:center;margin:1px 1px 12px;color:var(--term-dim);font-size:11px}
+.term-filter{display:flex;align-items:center;gap:7px;width:min(210px,55%);color:var(--term-link)}
+.term-filter input{width:100%;min-width:0;border:0;border-bottom:1px solid var(--term-rule);background:transparent;border-radius:0;font-size:12px;padding:4px 0;outline-offset:3px}
+.term-filter input::placeholder{color:var(--term-dim)}
+.term-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px}
+.term-table th{font-weight:400;color:var(--term-dim);text-align:right;border-bottom:1px solid var(--term-rule);padding:3px 5px 8px}
+.term-table th:first-child{text-align:left}
+.term-table th button{border-bottom:1px dotted var(--term-rule);white-space:nowrap}
+.term-table td{padding:10px 5px;text-align:right;white-space:nowrap;border-bottom:1px solid color-mix(in srgb,var(--term-rule) 45%,transparent)}
+.term-table td:first-child{text-align:left}
+.term-table tbody tr:last-child td{border-bottom:0}
+.term-table col:nth-child(1){width:19%}.term-table col:nth-child(2){width:23%}.term-table col:nth-child(3){width:11%}.term-table col:nth-child(4){width:14%}.term-table col:nth-child(5){width:13%}.term-table col:nth-child(6){width:10%}.term-table col:nth-child(7){width:10%}
+.term-table tbody tr:hover{background:var(--term-hover)}
+.term-table tr[data-selected=true]{background:var(--term-selected);color:var(--term-selected-text)}
+.term-table tr[data-selected=true] .term-meter,.term-table tr[data-selected=true] .term-low{color:inherit}
+.term-account-button{display:flex;gap:6px;align-items:center;min-width:0;width:100%;text-align:left;white-space:nowrap}
+.term-cursor{width:1ch;flex-shrink:0;opacity:0}.term-table tr[data-selected=true] .term-cursor{opacity:1}
+.term-meter{color:var(--term-accent);letter-spacing:-.8px;font-size:10px;display:inline-block;margin-right:5px;white-space:pre}
+.term-low{color:var(--term-warn)}
+.term-mobile-label,.term-mobile-reset,.term-mobile-value{display:none}
+.term-table-foot{display:flex;gap:15px;justify-content:space-between;flex-wrap:wrap;color:var(--term-dim);font-size:11px;border-top:1px solid var(--term-rule);padding-top:9px;margin-top:6px}
+.term-detail-head{display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap;font-size:11px;color:var(--term-dim);margin:2px 0 10px}
+.term-detail-head strong{color:var(--term-text);font-weight:400}
+.term-person{display:grid;grid-template-columns:minmax(55px,.8fr) minmax(95px,1.4fr) 7ch minmax(90px,1.5fr);column-gap:12px;align-items:baseline;padding:5px 0;font-size:11px}
+.term-person-name{white-space:nowrap}.term-branch{color:var(--term-rule);margin-right:7px}
+.term-person-source{color:var(--term-dim)}
+.term-person-count{text-align:right}
+.term-person-links{color:var(--term-dim);text-align:right}
+.term-person-links button{color:var(--term-link);text-decoration:underline;text-underline-offset:3px}
+.term-person-unknown{color:var(--term-warn)}
+.term-unavailable{color:var(--term-dim);font-size:11px;padding:4px 0}
+.term-note{color:var(--term-dim);font-size:11px;margin:10px 0 2px}
+.term-status{display:flex;gap:10px;align-items:baseline;justify-content:space-between;color:var(--term-dim);font-size:11px;border-top:1px solid var(--term-rule);padding-top:10px;flex-wrap:wrap}
+.term-status strong{color:var(--term-accent);font-weight:400}
+.term-dataset{display:flex;gap:12px 25px;flex-wrap:wrap;margin:2px 0 6px;font-size:11px}
+.term-dataset span{color:var(--term-dim)}.term-dataset strong{display:block;font-size:15px;color:var(--term-text);font-weight:400;margin-top:2px}
+.term-breadcrumb{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:12px;margin:1px 0 12px}
+.term-breadcrumb button{color:var(--term-link);text-decoration:underline;text-underline-offset:4px}
+.term-breadcrumb span{color:var(--term-dim)}
+.term-dir-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px}
+.term-dir-table th{color:var(--term-dim);font-weight:400;text-align:right;padding:3px 5px 7px;border-bottom:1px solid var(--term-rule)}
+.term-dir-table th:first-child{text-align:left}.term-dir-table th:nth-child(2){width:22%}.term-dir-table th:nth-child(3){width:22%}
+.term-dir-table td{padding:11px 5px;border-bottom:1px solid color-mix(in srgb,var(--term-rule) 45%,transparent);text-align:right;white-space:nowrap}
+.term-dir-table td:first-child{text-align:left;white-space:normal}.term-dir-table tbody tr:last-child td{border-bottom:0}
+.term-dir-button{display:flex;gap:7px;align-items:baseline;text-align:left!important;color:var(--term-link)!important;overflow-wrap:anywhere;width:100%}
+.term-dir-button:disabled{color:var(--term-text)!important;cursor:default}
+.term-dir-bar{height:3px;background:var(--term-hover);margin:6px 0 0 14px;max-width:210px}
+.term-dir-bar i{display:block;height:3px;width:var(--amount);background:var(--term-accent)}
+.term-empty{padding:18px 5px!important;text-align:left!important;color:var(--term-dim);white-space:normal!important}
+.term-help{font-size:11px;color:var(--term-dim);margin:5px 0 0}
+.term-help summary{padding:4px 0;cursor:pointer}.term-help p{margin:8px 0 0}
+.term-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@container tui (max-width:580px){
+ .term{padding:16px}.term-top{align-items:start;gap:7px}.term-title{font-size:13px}.term-host{font-size:11px;text-align:right;white-space:normal;max-width:14ch}
+ .term-panel{padding:7px 8px 9px}.term-toolbar{margin-bottom:8px}.term-filter{width:58%}
+ .term-table,.term-table tbody{display:block;width:100%}.term-table colgroup,.term-table thead{display:none}
+ .term-table tbody tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:9px 5px;column-gap:5px;row-gap:7px;border-bottom:1px solid var(--term-rule)}
+ .term-table tbody tr:last-child{border-bottom:0}.term-table td{display:block;padding:0!important;border:0!important;font-size:11px}
+ .term-table td:nth-child(1){grid-column:1/3;grid-row:1;text-align:left}
+ .term-table td:nth-child(2){grid-column:3/5;grid-row:1;text-align:right}
+ .term-table td:nth-child(3){display:none}.term-table td:nth-child(4),.term-table td:nth-child(5),.term-table td:nth-child(6),.term-table td:nth-child(7){grid-row:2;text-align:left}
+ .term-table td:nth-child(4){grid-column:1}.term-table td:nth-child(5){grid-column:2}.term-table td:nth-child(6){grid-column:3}.term-table td:nth-child(7){grid-column:4}
+ .term-mobile-label{display:inline;margin-right:4px;color:var(--term-dim);font-size:11px}.term-table tr[data-selected=true] .term-mobile-label{color:inherit;opacity:.8}
+ .term-mobile-value{display:inline}.term-desktop-value{display:none}
+ .term-mobile-reset{display:inline;font-size:11px;margin-left:5px;opacity:.8}
+ .term-meter{display:none}.term-table-foot{font-size:11px;gap:5px}
+ .term-person{grid-template-columns:minmax(48px,1fr) minmax(90px,1.5fr) 7ch;gap:6px;padding:7px 0}
+ .term-person-links{grid-column:2/4;text-align:left}.term-detail-head{gap:4px}.term-detail-head span:first-child{overflow-wrap:anywhere}
+ .term-dataset{gap:12px 18px}.term-dataset strong{font-size:13px}.term-dataset span{font-size:11px}
+ .term-dir-table th:nth-child(2),.term-dir-table th:nth-child(3){width:26%}.term-dir-table td{padding-left:2px;padding-right:2px;font-size:11px}
+}
+@media(pointer:coarse){.term-nav button{min-height:44px}.term-account-button{min-height:34px}.term-filter input{font-size:16px;min-height:38px}.term-dir-button{min-height:44px}.term-person-links button,.term-breadcrumb button{min-height:32px}.term-help summary{min-height:44px}}
+</style>
+</head>
+<body>
+<div id="tui-showcase">
+ <div class="tui-options" aria-label="Appearance options">
+  <label>Palette <select id="tui-palette"><option value="graphite">Graphite</option><option value="amber">Amber</option><option value="paper">Paper</option></select></label>
+  <label>Type <select id="tui-font"><option value="jetbrains">JetBrains Mono</option><option value="plex">IBM Plex Mono</option></select></label>
+ </div>
+ <div class="tui-stage">
+  <div class="term" data-palette="graphite" data-font="jetbrains">
+   <header class="term-top"><span class="term-title">capacity & storage</span><span class="term-host">itphlies / sample data</span></header>
+   <nav class="term-nav" aria-label="Dashboard sections">
+    <button type="button" data-section="accounts" aria-pressed="true" aria-controls="tui-accounts"><span class="term-key">[1]</span> accounts</button>
+    <button type="button" data-section="storage" aria-pressed="false" aria-controls="tui-storage"><span class="term-key">[2]</span> storage</button>
+   </nav>
+   <section id="tui-accounts" aria-label="Account comparison">
+    <fieldset class="term-panel"><legend>accounts / comparison</legend>
+     <div class="term-toolbar"><label class="term-filter"><span aria-hidden="true">/</span><input id="tui-filter" type="search" aria-label="Filter accounts by name or observed user" placeholder="account or user" autocomplete="off"></label><span id="tui-account-count">6 accounts</span></div>
+     <table class="term-table" aria-label="Compare account quota, credits, lifetime tokens, users and chats">
+      <colgroup><col><col><col><col><col><col><col></colgroup>
+      <thead><tr><th scope="col"><button type="button" data-sort="name">account</button></th><th scope="col"><button type="button" data-sort="quota">week left</button></th><th scope="col">reset</th><th scope="col"><button type="button" data-sort="credits">credits</button></th><th scope="col"><button type="button" data-sort="tokens">tokens</button></th><th scope="col">users</th><th scope="col">chats</th></tr></thead>
+      <tbody id="tui-account-rows"></tbody>
+     </table>
+     <div class="term-table-foot"><span>tokens: account lifetime totals</span><span>↑↓ select · / filter</span></div>
+    </fieldset>
+    <fieldset class="term-panel"><legend id="tui-detail-caption">selected / account +1</legend><div id="tui-account-detail"></div></fieldset>
+   </section>
+   <section id="tui-storage" aria-label="Storage browser" hidden>
+    <fieldset class="term-panel"><legend>dataset /shared / ZFS</legend><div class="term-dataset"><span>live data<strong>6.57 TiB</strong></span><span>snapshots<strong>9.6 GiB</strong></span><span>available<strong>3.3 TiB</strong></span></div></fieldset>
+    <fieldset class="term-panel"><legend>directories / cached index</legend><nav class="term-breadcrumb" id="tui-breadcrumb" aria-label="Directory path"></nav><table class="term-dir-table" aria-label="Cached directory sizes"><thead><tr><th scope="col">directory</th><th scope="col">allocated</th><th scope="col">apparent</th></tr></thead><tbody id="tui-directory-rows"></tbody></table><p class="term-note">bars: allocation relative to largest entry here</p></fieldset>
+    <details class="term-help"><summary>measurement notes</summary><p>ZFS reports dataset space. Directory figures are cached filesystem estimates, with apparent sizes showing file lengths. These figures do not predict space recovered by deletion.</p><p>A · marks the end of the available index. Deeper contents may exist. This preview uses illustrative data.</p></details>
+   </section>
+   <footer class="term-status"><span id="tui-status"><strong>3 observed users</strong> / selected account</span><span>design study · sample data</span></footer>
+   <div id="tui-announcement" class="term-sr" aria-live="polite"></div>
+  </div>
+ </div>
+</div>
+<script>
+(()=>{
+ const root=document.getElementById('tui-showcase'),term=root.querySelector('.term');
+ const accounts=[
+  {id:'main',name:'primary',quota:57,reset:'6d20h',credits:0,tokens:50.4,people:[{name:'sam',chats:3,via:'T3 Chat'},{name:'jo',chats:2,via:'Codex CLI'}],unattributed:1},
+  {id:'plus1',name:'account +1',quota:64,reset:'6d19h',credits:6207.41,tokens:47.9,people:[{name:'sam',chats:2,via:'T3 Chat'},{name:'lee',chats:4,via:'T3 Chat'},{name:'jo',chats:1,via:'Codex CLI'}],unattributed:0},
+  {id:'plus2',name:'account +2',quota:11,reset:'6d21h',credits:0,tokens:46.2,people:[{name:'lee',chats:3,via:'T3 Chat'}],unattributed:0},
+  {id:'plus3',name:'account +3',quota:59,reset:'6d20h',credits:0,tokens:45.8,people:[{name:'jo',chats:2,via:'Codex CLI'},{name:'sam',chats:2,via:'T3 Chat'}],unattributed:2},
+  {id:'plus4',name:'account +4',quota:100,reset:'on use',credits:49.98,tokens:30,people:null,unattributed:null},
+  {id:'plus5',name:'account +5',quota:100,reset:'on use',credits:0,tokens:34.3,people:[],unattributed:0}
+ ];
+ const tree={name:'/shared',children:[
+  {name:'codex-2',allocated:'4.77 TiB',apparent:'14.61 TiB',size:4884,children:[
+   {name:'rustred',allocated:'3.92 TiB',apparent:'12.10 TiB',size:4014,children:[
+    {name:'campaigns',allocated:'3.64 TiB',apparent:'11.24 TiB',size:3727,children:[
+     {name:'five-loop-minimal-r0',allocated:'2.12 TiB',apparent:'6.31 TiB',size:2171},
+     {name:'finite-demand',allocated:'1.48 TiB',apparent:'4.83 TiB',size:1516}]},
+    {name:'target',allocated:'104 GiB',apparent:'218 GiB',size:104}]},
+   {name:'dev',allocated:'618 GiB',apparent:'1.81 TiB',size:618}]},
+  {name:'external',allocated:'684 GiB',apparent:'2.20 TiB',size:684,children:[{name:'roulette',allocated:'410 GiB',apparent:'1.28 TiB',size:410}]},
+  {name:'codex',allocated:'412 GiB',apparent:'1.35 TiB',size:412,children:[{name:'dev',allocated:'355 GiB',apparent:'1.18 TiB',size:355}]},
+  {name:'vhirschi',allocated:'315 GiB',apparent:'964 GiB',size:315},
+  {name:'anders',allocated:'255 GiB',apparent:'784 GiB',size:255}
+ ]};
+ let selected='plus1',sortKey='tokens',sortDirection=-1,path=[];
+ const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const chats=a=>a.people===null?null:a.people.reduce((n,p)=>n+p.chats,0)+(a.unattributed||0);
+ const userText=a=>a.people===null?'?':a.people.length+(a.unattributed?'+':'');
+ const credits=n=>n.toLocaleString('en-US',{maximumFractionDigits:2});
+ function filtered(){
+  const q=root.querySelector('#tui-filter').value.trim().toLowerCase();
+  return accounts.filter(a=>[a.name,...(a.people||[]).map(p=>p.name)].some(s=>s.toLowerCase().includes(q))).sort((a,b)=>sortDirection*(sortKey==='name'?a.name.localeCompare(b.name):a[sortKey]-b[sortKey]));
+ }
+ function renderRows(){
+  const rows=filtered();root.querySelector('#tui-account-count').textContent=rows.length+' / '+accounts.length+' accounts';
+  root.querySelectorAll('[data-sort]').forEach(b=>{const active=b.dataset.sort===sortKey;b.textContent=({name:'account',quota:'week left',credits:'credits',tokens:'tokens'}[b.dataset.sort])+(active?(sortDirection===1?' ↑':' ↓'):'');b.parentElement.setAttribute('aria-sort',active?(sortDirection===1?'ascending':'descending'):'none');});
+  root.querySelector('#tui-account-rows').innerHTML=rows.map(a=>{
+   const meter='━'.repeat(Math.round(a.quota/12.5))+'·'.repeat(8-Math.round(a.quota/12.5));
+   return `<tr data-selected="${a.id===selected}"><td><button class="term-account-button" type="button" data-account="${a.id}" aria-pressed="${a.id===selected}" aria-controls="tui-account-detail"><span class="term-cursor" aria-hidden="true">▸</span>${a.name}</button></td><td class="${a.quota<15?'term-low':''}"><span class="term-meter ${a.quota<15?'term-low':''}" aria-hidden="true">${meter}</span><span class="term-sr">Weekly quota remaining: </span>${a.quota}%<span class="term-mobile-reset">${a.reset}</span></td><td>${a.reset}</td><td><span class="term-mobile-label">cr</span><span class="term-desktop-value">${credits(a.credits)}</span><span class="term-mobile-value">${a.credits>=1000?(a.credits/1000).toFixed(1)+'k':credits(a.credits)}</span></td><td><span class="term-mobile-label">tok</span>${a.tokens.toFixed(1)}G</td><td><span class="term-mobile-label">u</span><span class="term-sr">${a.people===null?'Unknown observed users: ':a.unattributed?'Observed minimum users: ':''}</span>${userText(a)}</td><td><span class="term-mobile-label">ch</span>${chats(a)===null?'?':chats(a)}</td></tr>`;
+  }).join('')||'<tr><td class="term-empty" colspan="7">no accounts match this filter</td></tr>';
+ }
+ function renderDetail(){
+  const a=accounts.find(x=>x.id===selected),count=chats(a);
+  root.querySelector('#tui-detail-caption').textContent='selected / '+a.name;
+  let people;
+  if(a.people===null)people='<div class="term-unavailable">? activity unavailable / user and chat counts unknown</div>';
+  else if(!a.people.length)people='<div class="term-unavailable">0 observed users / 0 active chats</div>';
+  else people=a.people.map((p,i)=>{
+   const other=accounts.filter(x=>x.id!==a.id&&(x.people||[]).some(u=>u.name===p.name));
+   return `<div class="term-person"><span class="term-person-name"><span class="term-branch" aria-hidden="true">${i===a.people.length-1&&!a.unattributed?'└─':'├─'}</span>${p.name}</span><span class="term-person-source">${p.via}</span><span class="term-person-count">${p.chats} chats</span><span class="term-person-links">also ${other.map(x=>`<button type="button" data-other-account="${x.id}" aria-label="${p.name} also uses ${x.name}; inspect account">${x.name==='primary'?'main':x.name.replace('account ','')}</button>`).join(' / ')||'—'}</span></div>`;
+  }).join('')+(a.unattributed?`<div class="term-person term-person-unknown"><span class="term-person-name"><span class="term-branch" aria-hidden="true">└─</span>?</span><span>unattributed</span><span class="term-person-count">${a.unattributed} chats</span></div>`:'');
+  root.querySelector('#tui-account-detail').innerHTML=`<div class="term-detail-head"><span>plan <strong>Pro</strong> / reset <strong>${a.reset}</strong></span><span>credits <strong>${credits(a.credits)}</strong> / ${count===null?'? chats':count+' chats'}</span></div>${people}<p class="term-note">${a.unattributed?'+ users: observed minimum / unattributed chats may overlap. ':'People can appear under several accounts. '}Lifetime tokens belong to the account.</p>`;
+  root.querySelector('#tui-status').innerHTML=`<strong>${a.people===null?'? users':a.people.length+' observed users'}</strong> / ${escape(a.name)}`;
+ }
+ function selectAccount(id,focus=false){
+  selected=id;if(!filtered().some(x=>x.id===id))root.querySelector('#tui-filter').value='';
+  renderRows();renderDetail();if(focus)root.querySelector('[data-account='+id+']')?.focus({preventScroll:true});
+  root.querySelector('#tui-announcement').textContent='Selected '+accounts.find(a=>a.id===id).name;
+ }
+ function setSection(section){
+  root.querySelectorAll('[data-section]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.section===section)));
+  root.querySelector('#tui-accounts').hidden=section!=='accounts';root.querySelector('#tui-storage').hidden=section!=='storage';
+  if(section==='storage')root.querySelector('#tui-status').innerHTML='<strong>directory index</strong> / sample observation';else renderDetail();
+ }
+ function renderDirectory(){
+  let node=tree;const trail=[tree];for(const i of path){node=node.children[i];trail.push(node);}
+  root.querySelector('#tui-breadcrumb').innerHTML=trail.map((n,i)=>`${i?'<span aria-hidden="true">/</span>':''}${i===trail.length-1?'<strong aria-current="location">'+escape(n.name)+'</strong>':'<button type="button" data-ancestor="'+i+'">'+escape(n.name)+'</button>'}`).join('');
+  const largest=Math.max(...node.children.map(n=>n.size));
+  root.querySelector('#tui-directory-rows').innerHTML=(path.length?'<tr><td colspan="3"><button class="term-dir-button" type="button" data-up="true" aria-label="Parent directory">↑ ../</button></td></tr>':'')+node.children.map((n,i)=>`<tr><td><button class="term-dir-button" type="button" data-directory="${i}" ${n.children?'':'disabled'} aria-label="${escape(n.name)}, ${n.allocated} allocated${n.children?', open directory':', end of available index'}"><span aria-hidden="true">${n.children?'›':'·'}</span><span>${escape(n.name)}/</span></button><div class="term-dir-bar" aria-hidden="true" style="--amount:${n.size/largest*100}%"><i></i></div></td><td>${n.allocated}</td><td>${n.apparent}</td></tr>`).join('');
+ }
+ root.querySelector('#tui-palette').addEventListener('change',e=>term.dataset.palette=e.target.value);
+ root.querySelector('#tui-font').addEventListener('change',e=>term.dataset.font=e.target.value);
+ root.querySelectorAll('[data-section]').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.section)));
+ root.querySelector('#tui-filter').addEventListener('input',renderRows);
+ root.querySelectorAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{const key=b.dataset.sort;sortDirection=sortKey===key?-sortDirection:key==='name'?1:-1;sortKey=key;renderRows();}));
+ root.querySelector('#tui-account-rows').addEventListener('click',e=>{const b=e.target.closest('[data-account]');if(b)selectAccount(b.dataset.account,true);});
+ root.querySelector('#tui-account-detail').addEventListener('click',e=>{const b=e.target.closest('[data-other-account]');if(b)selectAccount(b.dataset.otherAccount,true);});
+ function focusDirectory(){root.querySelector('#tui-directory-rows button:not(:disabled)')?.focus({preventScroll:true});}
+ root.querySelector('#tui-breadcrumb').addEventListener('click',e=>{const b=e.target.closest('[data-ancestor]');if(b){path=path.slice(0,Number(b.dataset.ancestor));renderDirectory();focusDirectory();}});
+ root.querySelector('#tui-directory-rows').addEventListener('click',e=>{const up=e.target.closest('[data-up]'),b=e.target.closest('[data-directory]');if(up){path.pop();renderDirectory();focusDirectory();}else if(b&&!b.disabled){path.push(Number(b.dataset.directory));renderDirectory();focusDirectory();}});
+ root.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches('input,select,textarea'))return;
+  if(e.key==='1'||e.key==='2'){e.preventDefault();setSection(e.key==='1'?'accounts':'storage');root.querySelector('[data-section='+(e.key==='1'?'accounts':'storage')+']').focus();}
+  if(e.key==='/'&&!root.querySelector('#tui-accounts').hidden){e.preventDefault();root.querySelector('#tui-filter').focus();}
+  if(e.target.closest('[data-account]')&&['ArrowDown','ArrowUp','j','k','Home','End'].includes(e.key)){
+   e.preventDefault();const rows=filtered(),index=rows.findIndex(x=>x.id===selected);let next=e.key==='Home'?0:e.key==='End'?rows.length-1:Math.min(rows.length-1,Math.max(0,index+(['ArrowDown','j'].includes(e.key)?1:-1)));if(rows[next])selectAccount(rows[next].id,true);
+  }
+ });
+ renderRows();renderDetail();renderDirectory();
+ document.fonts.ready.then(()=>console.log('TUI ready '+JSON.stringify({width:innerWidth,overflow:document.documentElement.scrollWidth>innerWidth})));
+})();
+</script>
+</body>
+</html>

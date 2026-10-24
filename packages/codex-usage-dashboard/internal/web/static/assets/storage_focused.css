@@ -1,0 +1,35 @@
+/* Load after terminal_layout.css. Desktop keeps the existing directory table. */
+.storage-browser-mobile { display: none; }
+
+@media (max-width: 760px) {
+  .storage-browser .storage-browser-desktop { display: none; }
+  .storage-browser-mobile { display: block; min-width: 0; }
+  .storage-browser { font-size: 13px; line-height: 1.4; }
+  .storage-browser :is(button, summary) { min-height: 44px; font-size: 13px; }
+  .storage-browser :is(.storage-browser-meta, .storage-browser-note, .storage-browser-empty) { font-size: 11px; line-height: 1.5; }
+  .storage-browser-breadcrumb { font-size: 13px; gap: 3px 6px; margin-bottom: 4px; }
+  .storage-browser-mobile-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 9px 3px 3px; color: var(--muted); font-size: 11px; }
+  .storage-browser-mobile-head > :last-child { text-align: right; }
+  .storage-browser-mobile-directory { min-width: 0; border-top: 1px solid var(--line); }
+  .storage-browser-mobile-directory > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; min-width: 0; min-height: 56px; padding: 4px 3px 7px; list-style: none; cursor: pointer; }
+  .storage-browser-mobile-directory > summary::-webkit-details-marker { display: none; }
+  .storage-browser-mobile-directory > summary::before { content: none; }
+  .storage-browser-mobile-folder { display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 44px; color: var(--blue); }
+  .storage-browser-mobile-chevron { display: inline-block; flex: 0 0 1ch; color: var(--muted); }
+  .storage-browser-mobile-directory[open] > summary .storage-browser-mobile-chevron { color: var(--lime); transform: rotate(90deg); }
+  .storage-browser-mobile-name { min-width: 0; overflow-wrap: anywhere; }
+  .storage-browser-mobile-size { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .storage-browser-mobile-warning, .storage-browser-mobile-hint { grid-column: 1 / -1; min-width: 0; font-size: 11px; overflow-wrap: anywhere; }
+  .storage-browser-mobile-warning { padding-bottom: 3px; color: var(--amber); }
+  .storage-browser-mobile-hint { color: var(--muted); }
+  .storage-browser-mobile-directory > summary > .storage-browser-bar { grid-column: 1 / -1; width: 100%; max-width: 100%; height: 3px; margin: 0; }
+  .storage-browser-mobile-directory > summary > .storage-browser-bar[hidden] { display: none; }
+  .storage-browser-mobile-details { min-width: 0; padding: 10px 3px; border-top: 1px dashed var(--line); overflow-wrap: anywhere; }
+  .storage-browser-mobile-path { margin: 0 0 10px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+  .storage-browser-mobile-measurements { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px 8px; min-width: 0; margin: 0; }
+  .storage-browser-mobile-measurements dt { min-width: 0; color: var(--muted); font-size: 11px; }
+  .storage-browser-mobile-measurements dd { margin: 0; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .storage-browser-mobile-selected { margin-top: 8px; }
+  .storage-browser-mobile-actions { margin-top: 10px; }
+  .storage-browser-mobile-actions button { max-width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: 0; color: var(--blue); background: transparent; font: inherit; overflow-wrap: anywhere; cursor: pointer; }
+}

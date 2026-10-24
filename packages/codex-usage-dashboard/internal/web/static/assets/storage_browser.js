@@ -16,7 +16,7 @@
     let pendingFocus = null;
     let focusedKey = null;
     let focusIntent = false;
-    const openProgressKeys = new Set();
+    const openDisclosureKeys = new Set();
     const dateTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
     function node(tag, className, text) {
@@ -41,6 +41,24 @@
       if (label) control.setAttribute("aria-label", label);
       control.addEventListener("click", action);
       return control;
+    }
+
+    function disclosure(className, focusKey) {
+      const details = node("details", className);
+      details.dataset.storageDisclosureKey = focusKey;
+      details.open = openDisclosureKeys.has(focusKey);
+      details.addEventListener("toggle", () => {
+        // A queued toggle from a replaced node must not overwrite live state.
+        if (!details.isConnected) return;
+        if (details.open) openDisclosureKeys.add(focusKey);
+        else openDisclosureKeys.delete(focusKey);
+      });
+      return details;
+    }
+
+    function mobileLayout() {
+      return typeof window === "object" && typeof window.matchMedia === "function" &&
+        window.matchMedia("(max-width: 760px)").matches;
     }
 
     function captureFocus() {
@@ -143,8 +161,7 @@
       return meta;
     }
 
-    function rootMeta(user, root, detailed = false) {
-      const meta = node("div", "storage-browser-meta");
+    function rootState(user, root) {
       const allocated = logic.rootMeasurement(root, "allocatedBytes");
       const apparent = logic.rootMeasurement(root, "apparentBytes");
       const known = allocated !== null || apparent !== null;
@@ -159,6 +176,12 @@
       const status = !known ? "Index unavailable · sizes unknown, not zero"
         : root.scanner === "duc" ? incomplete ? "Completed cached index with skipped entries · sizes are lower bounds" : "Complete cached index"
           : incomplete ? "Partial scan · sizes are lower bounds" : "Complete cached scan";
+      return { known, incomplete, stale, status };
+    }
+
+    function rootMeta(user, root, detailed = false) {
+      const meta = node("div", "storage-browser-meta");
+      const { known, incomplete, stale, status } = rootState(user, root);
       if (detailed) meta.append(node("span", "", `${status}${known ? stale ? " · Stale index; needs refresh" : " · Fresh index" : ""} · `));
       else {
         meta.className += " storage-browser-meta-compact";
@@ -188,16 +211,11 @@
         const progress = progressMeta(root);
         if (progress) meta.append(progress);
       } else {
-        const progress = logic.indexProgress(root);
+        const progress = logic.indexProgress(root, Date.now());
         if (progress) {
-          const activity = node("details", "storage-browser-progress");
           const progressKey = key("index-progress", user.username, root.path);
+          const activity = disclosure("storage-browser-progress", progressKey);
           activity.dataset.storageProgressKey = progressKey;
-          activity.open = openProgressKeys.has(progressKey);
-          activity.addEventListener("toggle", () => {
-            if (activity.open) openProgressKeys.add(progressKey);
-            else openProgressKeys.delete(progressKey);
-          });
           const shortLabel = { indexing: "Indexing", exporting: "Exporting", waiting: progress.fresh ? "Waiting" : "Last wait", failed: "Failed attempt", interrupted: "Heartbeat expired" }[progress.state] || progress.label;
           const summary = node("summary");
           summary.append(node("span", "storage-progress-full", progress.label), node("span", "storage-progress-compact", shortLabel));
@@ -267,7 +285,7 @@
     }
 
     function table(rows, denominator, overview) {
-      const table = node("table", "storage-browser-table");
+      const table = node("table", "storage-browser-table storage-browser-desktop");
       table.setAttribute("aria-label", "Cached directory sizes");
       const head = node("thead");
       const headings = node("tr");
@@ -293,14 +311,77 @@
       return table;
     }
 
+    function mobileWarnings(row) {
+      const { known, incomplete, stale } = rootState(row.user, row.root);
+      const warnings = [];
+      if (!known) warnings.push("Index unavailable");
+      if (row.allocated === null) warnings.push("Allocated unknown");
+      if (row.apparent === null) warnings.push("Apparent unknown");
+      if (known && stale) warnings.push("Stale index");
+      if (known && incomplete) warnings.push("Partial index · sizes are lower bounds");
+      if (row.truncated) warnings.push("Some subdirectories are not retained");
+      const limit = logic.scanLimitText(row.root);
+      if (limit) warnings.push(limit);
+      const progress = logic.indexProgress(row.root, Date.now());
+      if (progress) warnings.push(progress.label);
+      return warnings.join(" · ");
+    }
+
+    function mobileDirectory(row, denominator, selected = false) {
+      const focusKey = key(selected ? "mobile-selected" : "mobile-entry", row.username, row.path);
+      const details = disclosure("storage-browser-mobile-directory", focusKey);
+      const summary = node("summary");
+      summary.dataset.storageBrowserFocus = focusKey;
+      summary.title = row.fullPath;
+      const folder = node("span", "storage-browser-mobile-folder");
+      const chevron = node("span", "storage-browser-mobile-chevron", "›");
+      chevron.setAttribute("aria-hidden", "true");
+      folder.append(chevron, node("span", "storage-browser-mobile-name", `${row.name}/`));
+      const allocated = node("span", "storage-browser-mobile-size", amount(row.allocated, row.partial));
+      allocated.append(node("span", "visually-hidden", " allocated"));
+      summary.append(folder, allocated);
+      const warnings = mobileWarnings(row);
+      if (warnings) summary.append(node("span", "storage-browser-mobile-warning", warnings));
+      if (!selected) summary.append(bar(row.allocated, denominator));
+      else summary.append(node("span", "storage-browser-mobile-hint", "Directory and index details"));
+      const body = node("div", "storage-browser-mobile-details");
+      body.append(node("p", "storage-browser-mobile-path", row.fullPath));
+      const measurements = node("dl", "storage-browser-mobile-measurements");
+      for (const [label, value, exact] of [["Allocated", row.allocated, false], ["Allocated bytes", row.allocated, true],
+        ["Apparent", row.apparent, false], ["Apparent bytes", row.apparent, true]]) {
+        measurements.append(node("dt", "", label), node("dd", "", exact
+          ? value === null ? "Unknown" : `${row.partial ? "≥ " : ""}${value.toLocaleString()}` : amount(value, row.partial)));
+      }
+      body.append(measurements, rootMeta(row.user, row.root, true));
+      if (!selected) {
+        const controls = node("div", "storage-browser-mobile-actions");
+        controls.append(button("Open directory", key("mobile-open", row.username, row.path),
+          () => navigate(row.username, row.path), `Open directory ${row.fullPath}`));
+        body.append(controls);
+      }
+      details.append(summary, body);
+      return details;
+    }
+
+    function mobileList(rows, denominator) {
+      const list = node("div", "storage-browser-mobile storage-browser-mobile-list");
+      const heading = node("div", "storage-browser-mobile-head");
+      heading.setAttribute("aria-hidden", "true");
+      heading.append(node("span", "", "Directory"), node("span", "", "Allocated"));
+      list.append(heading);
+      for (const row of rows) list.append(mobileDirectory(row, denominator));
+      return list;
+    }
+
     function render({ users = [], search = "" } = {}) {
       captureFocus();
       if (browserRoot) {
         for (const details of browserRoot.querySelectorAll("details")) {
-          const progressKey = details.dataset.storageProgressKey;
-          if (!progressKey) continue;
-          if (details.open) openProgressKeys.add(progressKey);
-          else openProgressKeys.delete(progressKey);
+          const focusKey = details.dataset.storageDisclosureKey;
+          if (!focusKey) continue;
+          // toggle is asynchronous: read the live property before replacement.
+          if (details.open) openDisclosureKeys.add(focusKey);
+          else openDisclosureKeys.delete(focusKey);
         }
       }
       const entries = logic.sharedDirectoryEntries(users, search);
@@ -312,7 +393,7 @@
       let rows;
       if (!entry) {
         rows = entries.map(({ user, root }) => ({ username: user.username, name: user.username, path: "", fullPath: root.path, user, root,
-          allocated: logic.rootMeasurement(root, "allocatedBytes"), apparent: logic.rootMeasurement(root, "apparentBytes"), partial: partial(root) }));
+          allocated: logic.rootMeasurement(root, "allocatedBytes"), apparent: logic.rootMeasurement(root, "apparentBytes"), partial: partial(root), truncated: root.childrenTruncated }));
         next.append(node("p", "storage-browser-note storage-browser-overview-note", "Configured users, ranked by cached allocated size; unknown sizes come last. Each user has its own index date and freshness. Cached sizes exclude snapshots and are never added to physical storage totals."));
         next.append(node("p", "storage-browser-meta", `${showAll ? rows.length : Math.min(8, rows.length)} of ${rows.length} matching shared directories`));
       } else {
@@ -323,7 +404,7 @@
         const upButton = button("↑ Up", key("up", user.username, selection.path), () => {
           const previous = { ...selection };
           selection = chain.length ? { username: user.username, path: parentPath } : { username: null, path: "" };
-          pendingFocus = key("entry", previous.username, previous.path);
+          pendingFocus = key(mobileLayout() ? "mobile-entry" : "entry", previous.username, previous.path);
           focusIntent = true;
           notify();
         }, chain.length ? `Up to /shared/${user.username}${parentPath ? `/${parentPath}` : ""}` : "Up to /shared");
@@ -332,9 +413,15 @@
         const fullPath = `${root.path}${selection.path ? `/${selection.path}` : ""}`;
         const allocated = chain.length ? logic.bytes(parent.allocatedBytes) : logic.rootMeasurement(root, "allocatedBytes");
         const apparent = chain.length ? logic.bytes(parent.apparentBytes) : logic.rootMeasurement(root, "apparentBytes");
-        next.append(node("p", "storage-browser-meta", `${fullPath} · ${amount(allocated, partial(root))} allocated · ${amount(apparent, partial(root))} apparent`), rootMeta(user, root, true));
+        const desktop = node("div", "storage-browser-desktop");
+        desktop.append(node("p", "storage-browser-meta", `${fullPath} · ${amount(allocated, partial(root))} allocated · ${amount(apparent, partial(root))} apparent`), rootMeta(user, root, true));
+        const mobile = node("div", "storage-browser-mobile storage-browser-mobile-selected");
+        mobile.append(mobileDirectory({ username: user.username, name: parent.name || user.username, path: selection.path,
+          fullPath, allocated, apparent, user, root, partial: partial(root), truncated: parent.childrenTruncated }, null, true));
+        next.append(desktop, mobile);
         rows = canBrowse(root) ? logic.directories(parent).map((directory) => ({ username: user.username, name: directory.name, path: directory.path,
-          fullPath: `${root.path}/${directory.path}`, allocated: logic.bytes(directory.allocatedBytes), apparent: logic.bytes(directory.apparentBytes), partial: partial(root) })) : [];
+          fullPath: `${root.path}/${directory.path}`, user, root, allocated: logic.bytes(directory.allocatedBytes), apparent: logic.bytes(directory.apparentBytes),
+          partial: partial(root), truncated: directory.childrenTruncated })) : [];
         if (!canBrowse(root)) next.append(node("p", "storage-browser-empty", allocated === null && apparent === null
           ? "No usable directory breakdown is available. Its size is unknown, not zero."
           : "This older scan stopped before completion. Its prefix is not ranked as the largest directories; a complete index is needed."));
@@ -345,7 +432,8 @@
         next.append(node("p", "storage-browser-note", `Only retained directories are listed, one level at a time; files are not listed and can contribute to directory totals.${partial(root) ? " Sizes are lower bounds; skipped entries can change the ranking." : ""}`));
       }
       const denominator = rows.reduce((largest, row) => row.allocated === null ? largest : Math.max(largest === null ? 0 : largest, row.allocated), null);
-      next.append(table(!entry && !showAll ? rows.slice(0, 8) : rows, denominator, !entry));
+      const visibleRows = !entry && !showAll ? rows.slice(0, 8) : rows;
+      next.append(table(visibleRows, denominator, !entry), mobileList(visibleRows, denominator));
       if (!rows.length && !entry) next.append(node("p", "storage-browser-empty", String(search || "").trim()
         ? "No shared directories match this user or directory search." : "No users are configured for directory reporting."));
       next.append(node("p", "storage-browser-note", denominator === null
@@ -377,8 +465,19 @@
 
     function restoreFocus() {
       if (!browserRoot || !pendingFocus || !browserRoot.isConnected) return false;
-      const controls = [...browserRoot.querySelectorAll("[data-storage-browser-focus]")];
+      const mobile = mobileLayout();
+      const controls = [...browserRoot.querySelectorAll("[data-storage-browser-focus]")].filter((item) => {
+        if (mobile ? item.closest(".storage-browser-desktop") : item.closest(".storage-browser-mobile")) return false;
+        for (let parent = item.parentNode; parent && parent !== browserRoot; parent = parent.parentNode) {
+          if (parent.tagName === "DETAILS" && !parent.open && !parent.children[0].contains(item)) return false;
+        }
+        return true;
+      });
+      const [kind, username, path] = JSON.parse(pendingFocus);
+      if (mobile && kind === "entry") pendingFocus = key("mobile-entry", username, path);
+      else if (!mobile && ["mobile-entry", "mobile-open"].includes(kind)) pendingFocus = key("entry", username, path);
       const control = controls.find((item) => item.dataset.storageBrowserFocus === pendingFocus) ||
+        (mobile && kind === "mobile-open" && controls.find((item) => item.dataset.storageBrowserFocus === key("mobile-entry", username, path))) ||
         controls.find((item) => item.dataset.storageBrowserFocus === crumbKey(selection.username, selection.path));
       pendingFocus = null;
       if (!control) return false;

@@ -16,9 +16,11 @@
 .account-mobile-sorting { display: none; }
 .account-options-compact { display: none; }
 .storage-progress-compact { display: none; }
+.storage-help-compact { display: none; }
 .account-key-hint { margin: 10px 0 0; font-size: 11px; color: var(--muted); }
 .account-usage-help { margin-top: 10px; }
 .account-email-mobile, .account-row-reset { display: none; }
+.usage-credits-compact, .account-inspector-row, .account-mobile-note { display: none; }
 .account-activity-tasks { grid-column: 1 / -1; min-width: 0; padding-left: 2ch; }
 .account-table tbody tr[data-selected="true"] :is(.quota-display, .quota-character-meter, .quota-percent, .unknown, .usage-credits-value, .unavailable-value) { color: var(--selected-text); }
 .account-table tbody tr[data-selected="true"]:hover :is(th, td) { color: var(--selected-text); background: var(--selected); }
@@ -37,19 +39,19 @@
 #storage-panel :is(.storage-dataset-notes, .storage-browser-progress)[open] > summary::before { transform: rotate(90deg); }
 
 @media (max-width: 760px) {
-  body { font-size: 14px; line-height: 1.45; }
+  body { font-size: 13px; line-height: 1.45; }
   .page-shell { width: 100%; padding: 0 12px; }
   .masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 10px 0; }
-  .brand-name { grid-column: 1; grid-row: 1; white-space: nowrap; font-size: 14px; line-height: 1.4; }
+  .brand-name { grid-column: 1; grid-row: 1; white-space: nowrap; font-size: 13px; line-height: 1.4; }
   .appearance-controls { grid-column: 2; grid-row: 1; margin: 0; font-size: 13px; }
   .appearance-controls select { min-height: 44px; max-width: 112px; padding: 6px; font-size: 16px; }
   .appearance-controls label, .connection-wrap[data-connection="live"] #connection-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .connection-wrap { grid-column: 1 / -1; grid-row: 2; justify-self: end; margin: 0; white-space: nowrap; font-size: 12px; }
   .connection-wrap[data-connection="live"] { grid-column: 3; grid-row: 1; }
-  .dashboard-tabs { margin-bottom: 18px; padding: 6px 0; }
-  .dashboard-tab { min-height: 44px; padding: 8px 12px; font-size: 14px; }
+  .dashboard-tabs { margin-bottom: 14px; padding: 4px 0; }
+  .dashboard-tab { min-height: 44px; padding: 8px 10px; font-size: 13px; }
   .section-heading h2, .section-disclosure > summary h2, .account-inspector-header h2 { font-size: 13px; }
-  .view-meta { font-size: 12px; gap: 3px 12px; }
+  .view-meta { font-size: 11px; gap: 3px 10px; }
   .view-meta > span + span { border-left: 0; padding-left: 0; }
   .account-tools { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 10px; }
   .account-search-label { grid-column: 1 / -1; width: 100%; max-width: none; }
@@ -68,29 +70,43 @@
   .account-mobile-sorting select { min-height: 44px; min-width: 0; flex: 1 1 auto; max-width: 145px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 0; padding: 6px; font: inherit; font-size: 16px; }
   .account-mobile-sorting button { min-width: 44px; min-height: 44px; padding: 6px; font-size: 18px; }
   .account-table thead { display: none; }
-  .account-table { font-size: 14px; }
-  .account-table tbody tr { grid-template-columns: minmax(2ch, .6fr) minmax(9ch, 1.8fr) minmax(6ch, 1.2fr) minmax(2ch, .5fr) minmax(4ch, .7fr); gap: 8px 6px; padding: 10px 6px; }
+  .account-table { font-size: 13px; }
+  .account-table tbody tr { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, .75fr) minmax(0, .75fr); gap: 4px 6px; padding: 8px 6px; min-height: 98px; }
   .account-table tbody .account-identity { grid-column: 1 / 4; grid-row: 1; }
   .account-email-desktop { display: none; }
   .account-email-mobile { display: inline; }
   .account-identity .identity-copy { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
-  .account-select-button { grid-column: 1; grid-row: 1 / 3; min-height: 44px; gap: 4px; padding: 0 0 20px; align-items: flex-start; font-size: 14px; line-height: 1.4; font-weight: 500; }
-  .account-table tbody tr td.remaining-cell { grid-column: 4 / 6; grid-row: 1; text-align: right; align-self: start; justify-self: stretch; padding-top: 0; }
+  .account-select-button { grid-column: 1; grid-row: 1 / 3; min-height: 44px; gap: 4px; padding: 0; align-items: center; font-size: 13px; line-height: 1.4; font-weight: 500; }
+  .account-select-button::before { opacity: 1; }
+  .account-select-button[aria-expanded="true"]::before { transform: rotate(90deg); }
+  .account-table tbody tr td.remaining-cell { grid-column: 4; grid-row: 1; text-align: right; align-self: center; justify-self: stretch; padding-top: 0; }
   .account-table tbody tr td.reset-cell[data-label] { display: none; }
   .account-table tbody tr td.remaining-cell[data-label]::before { display: none; }
-  .account-table tbody .remaining-cell .quota-display { display: grid; grid-template-columns: 4ch; justify-content: end; gap: 0; font-size: 18px; }
+  .account-table tbody .remaining-cell .quota-display { display: grid; grid-template-columns: 4ch; justify-content: end; gap: 0; font-size: 16px; }
   .quota-percent { font-size: inherit; font-weight: 500; line-height: 1.4; }
   .quota-character-meter { display: none; }
-  .account-row-reset { display: block; margin-top: 1px; font-size: 12px; color: inherit; text-align: right; line-height: 1.4; }
-  .account-table tbody .reset-credits-cell { grid-column: 1; grid-row: 2; }
-  .account-table tbody .usage-credits-cell { grid-column: 2; grid-row: 2; }
-  .account-table tbody .lifetime-cell { grid-column: 3; grid-row: 2; }
-  .account-table tbody .users-cell { grid-column: 4; grid-row: 2; }
-  .account-table tbody .chats-cell { grid-column: 5; grid-row: 2; }
-  .account-table tbody td[data-label]::before { content: attr(data-short-label); margin: 0 0 3px; font-size: 12px; line-height: 1.4; }
-  .account-table tbody tr :is(th, td) { font-size: 14px; line-height: 1.4; }
-  .account-table tbody :is(.reset-credits-value, .usage-credits-value, .lifetime-value, .account-user-count, .chat-coverage, .unavailable-value) { font-size: 14px; line-height: 1.4; font-weight: 400; }
-  .account-table .account-identity .status-pill { grid-column: 1; grid-row: 2; align-self: end; display: block; margin: 0; padding: 0 0 0 calc(1ch + 4px); font-size: 12px; line-height: 1.4; pointer-events: none; }
+  .account-row-reset { display: block; margin-top: 1px; font-size: 11px; color: inherit; text-align: right; line-height: 1.4; }
+  .account-table tbody tr .reset-credits-cell { display: none; }
+  .account-table tbody .usage-credits-cell { grid-column: 1; grid-row: 2; }
+  .account-table tbody .lifetime-cell { grid-column: 2; grid-row: 2; }
+  .account-table tbody .users-cell { grid-column: 3; grid-row: 2; }
+  .account-table tbody .chats-cell { grid-column: 4; grid-row: 2; }
+  .account-table tbody td[data-label]::before { content: attr(data-short-label); margin: 0 0 3px; font-size: 11px; line-height: 1.4; }
+  .account-table tbody tr :is(th, td) { font-size: 13px; line-height: 1.4; }
+  .account-table tbody :is(.reset-credits-value, .usage-credits-value, .lifetime-value, .account-user-count, .chat-coverage, .unavailable-value) { font-size: 13px; line-height: 1.4; font-weight: 400; }
+  .usage-credits-compact { display: inline; }
+  .usage-credits-exact { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .account-table .account-identity .status-pill { grid-column: 1; grid-row: 2; align-self: end; display: block; margin: 0; padding: 0 0 0 calc(1ch + 4px); font-size: 11px; line-height: 1.4; pointer-events: none; }
+  .account-table .account-identity .identity-copy:has(.status-pill, .anchor-health, .source-conflict) .account-select-button { padding-bottom: 16px; }
+  .account-inspector-home { display: none; }
+  .account-table tbody tr.account-inspector-row { display: block; min-height: 0; padding: 0 6px 10px; }
+  .account-table .account-inspector-cell { width: 100%; }
+  .account-inspector-cell .account-inspector { margin: 0; padding: 10px 0 0; border: 0; }
+  .account-inspector-cell .account-inspector-header { margin: 0 0 10px; }
+  .account-inspector-cell .account-inspector-header h2 { padding: 0; background: transparent; font-size: 12px; }
+  .account-inspector-cell .account-inspector-notes { font-size: 12px; }
+  .account-inspector-cell .account-activity-user { font-size: 13px; }
+  .account-mobile-note { display: block; margin: 8px 0 4px; color: var(--muted); font-size: 11px; line-height: 1.4; }
   .account-table tfoot { margin-top: 0; padding-top: 6px; }
   .account-table tfoot tr { padding: 8px 6px; font-size: 13px; }
   .account-table tfoot :is(th, td, strong) { font-size: 13px; }
@@ -106,11 +122,18 @@
   .account-activity-tasks { padding-left: 0; }
   .quiet-button, .dashboard-help > summary, .section-disclosure > summary, .cell-disclosure > summary { min-height: 44px; font-size: 13px; }
   .help-content, .storage-copy, .storage-scope-copy, .storage-root-meta, .storage-retained-copy, .storage-empty, .storage-browser-note, .storage-browser-meta { font-size: 13px; line-height: 1.5; }
-  .page-shell > footer, .view-meta, .storage-view-meta { font-size: 12px; line-height: 1.5; }
+  .page-shell > footer, .storage-view-meta { font-size: 12px; line-height: 1.5; }
   .user-mapping-table :is(td, th, .mapping-version, .status-pill) { font-size: 13px; }
   #storage-panel { border: 0; padding: 0; }
   #storage-panel > .section-heading { display: block; margin: 0 0 10px; padding: 0; }
-  #storage-heading { margin: 0 0 10px; padding: 0; font-size: 16px; color: var(--text); background: transparent; }
+  #storage-heading { margin: 0 0 10px; padding: 0; font-size: 13px; color: var(--text); background: transparent; }
+  .storage-request-context { display: none; }
+  .storage-help-wide { display: none; }
+  .storage-help-compact { display: inline; }
+  #storage-shared .storage-user-identity .storage-account { display: none; }
+  #storage-shared .storage-user-content { display: flex; flex-direction: column; }
+  #storage-shared .storage-user-content > .storage-browser { order: 1; }
+  #storage-shared .storage-user-content > .storage-dataset-notes { order: 2; margin-top: 8px; }
   .storage-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; max-width: none; }
   .storage-search { grid-column: 1 / -1; width: 100%; max-width: none; min-height: 44px; font-size: 16px; }
   .storage-sort { grid-column: 1; min-height: 44px; font-size: 16px; width: 100%; }
@@ -124,9 +147,9 @@
   .storage-username { font-size: 14px; }
   .storage-account, .storage-biggest, .storage-index-hint, .storage-observed, .storage-freshness { font-size: 12px; line-height: 1.45; }
   .storage-metric { gap: 4px; }
-  .storage-metric-label { font-size: 12px; line-height: 1.4; letter-spacing: 0; }
+  .storage-metric-label { font-size: 11px; line-height: 1.4; letter-spacing: 0; }
   .storage-user:not(.storage-common-card) > .storage-user-summary .storage-metric-label { min-height: 2.8em; }
-  .storage-amount { font-size: 16px; line-height: 1.4; }
+  .storage-amount { font-size: 15px; line-height: 1.4; }
   .storage-user-summary .storage-amount { white-space: nowrap; }
   .storage-user-summary > .storage-freshness { display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px 8px; }
   .storage-user-content, .storage-common-card .storage-user-content { padding: 8px 10px 12px; }
@@ -155,9 +178,9 @@
   .storage-root-identity, .storage-directory-identity { grid-column: 1 / -1; }
   #storage-panel :is(.storage-root-summary, .storage-directory-row)::before { top: 16px; left: 5px !important; transform: rotate(-45deg); }
   #storage-panel details[open] > :is(.storage-root-summary, .storage-directory-row)::before { transform: rotate(45deg); }
-  .storage-directory-name, .storage-root-label { font-size: 14px; }
+  .storage-directory-name, .storage-root-label { font-size: 13px; }
   .storage-root-path { font-size: 12px; }
-  .storage-directory-row .storage-amount, .storage-root-summary .storage-amount { font-size: 14px; white-space: normal; }
+  .storage-directory-row .storage-amount, .storage-root-summary .storage-amount { font-size: 13px; white-space: normal; }
 }
 
 @media (max-width: 360px) {

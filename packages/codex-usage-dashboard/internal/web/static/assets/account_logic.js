@@ -285,6 +285,20 @@
     return presentation.kind === "unlimited" ? Number.MAX_VALUE : presentation.balance;
   }
 
+  function compactUsageCredits(account) {
+    const value = usageCreditsPresentation(account);
+    if (value.kind !== "balance") return value.label;
+    const integer = account.usageCredits.balance.split(".")[0].replace(/^0+(?=\d)/, "");
+    if (integer.length < 4) return value.label;
+    const units = [[12, "T"], [9, "B"], [6, "M"], [3, "k"]];
+    const [digits, suffix] = units.find(([places]) => integer.length > places);
+    // Choose units and truncate from decimal text: Number() can round a
+    // balance immediately below a unit boundary up to that boundary.
+    const whole = integer.slice(0, -digits);
+    const tenth = integer[integer.length - digits];
+    return `${usageCreditBalanceLabel(`${whole}.${tenth}`)}${suffix}`;
+  }
+
   function compactTokenCount(value) {
     if (!Number.isSafeInteger(value) || value < 0) {
       return "—";
@@ -625,6 +639,7 @@
     sortRowsByColumns,
     totalLifetimeTokens,
     usageCreditsPresentation,
+    compactUsageCredits,
     usageCreditsSortValue,
     userAccountRows,
     userChatDisclosureKey,

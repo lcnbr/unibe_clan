@@ -30,6 +30,8 @@ const accountSearch = document.getElementById("account-search");
 const accountInspector = document.getElementById("account-inspector");
 const accountInspectorHeading = document.getElementById("account-inspector-heading");
 const accountInspectorContent = document.getElementById("account-inspector-content");
+const accountInspectorHome = document.getElementById("account-inspector-home");
+const mobileAccountLayout = window.matchMedia("(max-width: 760px)");
 const dashboardPalette = document.getElementById("dashboard-palette");
 const accountColumnPicker = document.getElementById("account-column-sort");
 const accountSortReverse = document.getElementById("account-sort-reverse");
@@ -87,6 +89,9 @@ let activeDashboardTab = "capacity";
 let lastAccountSignature = "";
 let selectedAccountKey = "";
 let preferredAccountKey = "";
+let expandedMobileAccountKey = "";
+let rememberedInspectorFocus = null;
+let responsiveInspectorFocus = null;
 let lastInspectorSignature = "";
 let lastMappingSignature = "";
 let lastTimelineSignature = "";
@@ -832,7 +837,8 @@ function renderAccountSummary(accounts) {
     emailNode.setAttribute("aria-pressed", String(account.accountKey === selectedAccountKey));
     emailNode.setAttribute("aria-controls", "account-inspector");
     emailNode.setAttribute("aria-label", `Inspect ${email}`);
-    emailNode.addEventListener("click", () => selectAccount(account.accountKey, true));
+    if (mobileAccountLayout.matches) emailNode.setAttribute("aria-expanded", String(expandedMobileAccountKey === account.accountKey && selectedAccountKey === account.accountKey));
+    emailNode.addEventListener("click", () => selectAccount(account.accountKey, true, true));
     emailNode.title = email;
     identity.append(emailNode);
     const anchor = anchorStatus(account);
@@ -898,7 +904,10 @@ function renderAccountSummary(accounts) {
 
     const usageCreditsCell = node("td", "usage-credits-cell");
     const usageCredits = accountLogic.usageCreditsPresentation(account);
-    const usageCreditsValue = node("span", usageCredits.kind === "unknown" ? "unavailable-value" : "usage-credits-value", usageCredits.label);
+    const usageCreditsValue = node("span", usageCredits.kind === "unknown" ? "unavailable-value" : "usage-credits-value");
+    const compactCredits = node("span", "usage-credits-compact", accountLogic.compactUsageCredits(account));
+    compactCredits.setAttribute("aria-hidden", "true");
+    usageCreditsValue.append(node("span", "usage-credits-exact", usageCredits.label), compactCredits);
     usageCreditsValue.title = usageCredits.detail;
     usageCreditsValue.setAttribute("aria-label", usageCredits.kind === "balance"
       ? `${usageCredits.label} usage credits remaining, as reported by OpenAI` : usageCredits.detail);
@@ -948,8 +957,15 @@ function renderAccountSummary(accounts) {
     row.append(chatsCell);
 
     labelTableRow(row, ACCOUNT_SORT_COLUMNS);
-    Array.from(row.children).forEach((cell, index) => { cell.dataset.shortLabel = ["Account", "left", "reset", "rc", "cr", "tok", "u", "ch"][index]; });
+    Array.from(row.children).forEach((cell, index) => { cell.dataset.shortLabel = ["Account", "left", "reset", "rc", "credits", "tokens", "users", "chats"][index]; });
     body.append(row);
+    if (account.accountKey === selectedAccountKey && account.accountKey === expandedMobileAccountKey) {
+      const detailRow = node("tr", "account-inspector-row");
+      const detailCell = node("td", "account-inspector-cell");
+      detailCell.colSpan = ACCOUNT_SORT_COLUMNS.length;
+      detailRow.append(detailCell);
+      body.append(detailRow);
+    }
   });
 
   if (accounts.length === 0) {
@@ -986,6 +1002,7 @@ function renderAccountSummary(accounts) {
 
   table.append(caption, head, body, foot);
   accountsRoot.replaceChildren(table);
+  mountAccountInspector();
   accountsRoot.setAttribute("aria-busy", "false");
   restoreTableFocus(accountsRoot, focusedDisclosureKey, focusedHeaderKey);
   if (focusedAccountKey) {
@@ -996,9 +1013,35 @@ function renderAccountSummary(accounts) {
   }
 }
 
-function selectAccount(accountKey, focus = false) {
+function mountAccountInspector() {
+  const target = mobileAccountLayout.matches && accountsRoot.querySelector(".account-inspector-cell") || accountInspectorHome;
+  if (accountInspector.parentElement !== target) target.append(accountInspector);
+}
+
+function accountInspectorFocus() {
+  const focused = document.activeElement;
+  if (!accountInspector.contains(focused)) return null;
+  if (focused.dataset.inspectAccount) return { account: focused.dataset.inspectAccount, user: focused.dataset.inspectUser || "" };
+  const disclosure = accountLogic.focusedDisclosureKey(focused);
+  return disclosure ? { disclosure } : null;
+}
+
+function restoreAccountInspectorFocus(saved) {
+  if (!saved || !accountInspector.getClientRects().length) return;
+  const target = saved.account
+    ? Array.from(accountInspector.querySelectorAll("button[data-inspect-account]"))
+      .find((button) => button.dataset.inspectAccount === saved.account && (button.dataset.inspectUser || "") === saved.user)
+    : Array.from(accountInspector.querySelectorAll("details[data-disclosure-key]"))
+      .find((details) => details.dataset.disclosureKey === saved.disclosure)?.querySelector("summary");
+  if (target) target.focus({ preventScroll: true });
+}
+
+function selectAccount(accountKey, focus = false, toggleDetails = false) {
   const account = currentStatus && currentStatus.accounts.find((candidate) => candidate.accountKey === accountKey);
   if (!account) return;
+  if (mobileAccountLayout.matches && (toggleDetails || expandedMobileAccountKey)) {
+    expandedMobileAccountKey = toggleDetails && expandedMobileAccountKey === accountKey ? "" : accountKey;
+  }
   if (!displayedAccounts().some((candidate) => candidate.accountKey === accountKey)) {
     accountSearch.value = "";
     if (localunitarityOnly && !accountLogic.matchesLocalunitarityAccount(account)) {
@@ -1019,8 +1062,29 @@ function selectAccount(accountKey, focus = false) {
       button.scrollIntoView({ block: "nearest", behavior: "auto" });
     }
   }
-  screenReaderStatus.textContent = `Selected ${accountLabel(account)}. Account details show observed Linux users and active Codex chats.`;
+  screenReaderStatus.textContent = mobileAccountLayout.matches && expandedMobileAccountKey !== accountKey
+    ? `Selected ${accountLabel(account)}. Details collapsed.`
+    : `Selected ${accountLabel(account)}. Account details show observed Linux users and active Codex chats.`;
 }
+
+accountInspector.addEventListener("focusin", () => { rememberedInspectorFocus = accountInspectorFocus(); });
+document.addEventListener("focusin", (event) => {
+  if (event.target !== document.body && !accountInspector.contains(event.target)) rememberedInspectorFocus = null;
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!accountInspector.contains(event.target)) rememberedInspectorFocus = null;
+});
+
+mobileAccountLayout.addEventListener("change", () => {
+  // The new media rule can hide the desktop home and blur its controls
+  // before this change event runs. Keep the key observed on focusin.
+  responsiveInspectorFocus = accountInspectorFocus() || rememberedInspectorFocus;
+  if (mobileAccountLayout.matches && expandedMobileAccountKey) expandedMobileAccountKey = selectedAccountKey;
+  lastAccountSignature = "";
+  lastInspectorSignature = "";
+  renderCapacity();
+  responsiveInspectorFocus = null;
+});
 
 function renderAccountInspector(accounts) {
   const account = accounts.find((candidate) => candidate.accountKey === selectedAccountKey);
@@ -1092,6 +1156,7 @@ function renderAccountInspector(accounts) {
       const button = node("button", "quiet-button account-link", accountLabel(other));
       button.type = "button";
       button.dataset.inspectAccount = other.accountKey;
+      button.dataset.inspectUser = user.username || "";
       button.setAttribute("aria-label", `${user.username} is also observed on ${accountLabel(other)}. Inspect account.`);
       button.addEventListener("click", () => selectAccount(other.accountKey, true));
       links.append(button);
@@ -1659,6 +1724,7 @@ function renderCapacity() {
   if (!currentStatus || !Array.isArray(currentStatus.accounts)) {
     return;
   }
+  const inspectorFocus = accountInspectorFocus() || responsiveInspectorFocus;
   const accounts = displayedAccounts();
   updateViewControls(accounts.length);
   const activeResets = {};
@@ -1681,6 +1747,8 @@ function renderCapacity() {
     renderAccountInspector(accounts);
     lastInspectorSignature = inspectorSignature;
   }
+  mountAccountInspector();
+  restoreAccountInspectorFocus(inspectorFocus);
   const mappingSignature = renderLogic.userMappingSignature(accounts, currentStatus.unassignedUsers, {
     ...options, sort: userColumnSort, hideDummyUsers, observedSort: userColumnSort.some((column) => column.key === "observed"),
   });
@@ -2495,7 +2563,8 @@ function renderStorage(force = false) {
   storageUsersRoot.replaceChildren(fragment);
   const total = storageLogic.selectUsers(storageStatus.users, "").length;
   const sortLabel = { "shared-directory": "shared directories", "shared-owned": "shared user-owned usage", home: "home ZFS usage" }[storageSort.value] || "shared directories";
-  storageCount.textContent = `${storageSearch.value.trim() ? `${users.length} of ${total}` : total} users · largest ${sortLabel} first`;
+  storageCount.replaceChildren(node("span", "", `${storageSearch.value.trim() ? `${users.length} of ${total}` : total} users`),
+    node("span", "storage-request-context", ` · largest ${sortLabel} first`));
   storageDemoBanner.hidden = !storageStatus.demo;
   storageLastRenderAt = Date.now();
   lastStorageSignature = signature;
@@ -2546,8 +2615,9 @@ async function fetchStorage() {
     if (!storageStatus || Date.parse(snapshot.generatedAt) >= Date.parse(storageStatus.generatedAt)) storageStatus = snapshot;
     if (renderLogic.storageSignature(storageStatus) !== lastStorageSignature || cleanupRenderSignature() !== lastCleanupSignature) renderStorage();
     if (Date.now() - cleanupLastFetchAt >= 60000) fetchCleanup();
-    storageRequestStatus.textContent = `Snapshot ${relativeTime(storageStatus.generatedAt)} · ${storageLogic.storagePollInterval(storageStatus) === 5000
-      ? "Index progress refreshes every 5s" : "ZFS accounting and indexes refresh independently"}`;
+    storageRequestStatus.replaceChildren(node("span", "", `Snapshot ${relativeTime(storageStatus.generatedAt)}`),
+      node("span", "storage-request-context", ` · ${storageLogic.storagePollInterval(storageStatus) === 5000
+        ? "Index progress refreshes every 5s" : "ZFS accounting and indexes refresh independently"}`));
   } catch {
     storageRequestStatus.textContent = storageStatus
       ? "Snapshot refresh unavailable. Previously loaded accounting and scans are still shown."
@@ -2634,7 +2704,7 @@ accountSortReverse.addEventListener("click", () => {
 accountsRoot.addEventListener("click", (event) => {
   if (event.target.closest("button, a, input, select, summary")) return;
   const row = event.target.closest("tr[data-account-key]");
-  if (row) selectAccount(row.dataset.accountKey, true);
+  if (row) selectAccount(row.dataset.accountKey, true, true);
 });
 accountsRoot.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || !event.target.matches("button[data-account-select]")) return;

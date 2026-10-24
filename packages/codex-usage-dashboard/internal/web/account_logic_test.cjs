@@ -620,3 +620,23 @@ test("an inferred reset matches only the adjustment from which it was derived", 
   }), false);
   assert.equal(logic.resetPointMatchesAdjustment({ ...point, at: point.at + 1 }, adjustment), false);
 });
+
+test("compact remaining credits never round up or turn unknown balances into zero", () => {
+  const credit = (balance) => ({ usageCredits: { balance } });
+  const compact = (number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(number);
+  assert.equal(logic.compactUsageCredits(credit("6207.4124170000")), `${compact(6.2)}k`);
+  assert.equal(logic.compactUsageCredits(credit("6999.99")), `${compact(6.9)}k`);
+  assert.equal(logic.compactUsageCredits(credit("999999.99")), `${compact(999.9)}k`);
+  assert.equal(logic.compactUsageCredits(credit("999999.99999999999")), `${compact(999.9)}k`);
+  assert.equal(logic.compactUsageCredits(credit("999.99999999999999")), new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(999.99));
+  assert.equal(logic.compactUsageCredits(credit("1000000")), `${compact(1)}M`);
+  assert.equal(logic.compactUsageCredits(credit("0.00")), compact(0));
+  assert.match(logic.compactUsageCredits(credit("0.000001")), /^</);
+  assert.equal(logic.compactUsageCredits({}), "—");
+  assert.equal(logic.compactUsageCredits({ usageCredits: { hasCredits: true } }), "Available");
+  assert.equal(logic.compactUsageCredits({ usageCredits: { unlimited: true } }), "Unlimited");
+  const exact = credit("6207.4124170000");
+  logic.compactUsageCredits(exact);
+  assert.equal(logic.usageCreditsPresentation(exact).label, new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(6207.41));
+  assert.equal(logic.usageCreditsSortValue(exact), 6207.412417);
+});

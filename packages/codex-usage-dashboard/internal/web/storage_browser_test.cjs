@@ -82,7 +82,7 @@ class Element {
   click() { this.focus(); this.dispatch("click"); }
 }
 
-function harness(initialUsers = [], initialSearch = "") {
+function harness(initialUsers = [], initialSearch = "", { mobile = false } = {}) {
   const document = { createElement: (tag) => new Element(tag, document) };
   document.body = document.createElement("body");
   document.documentElement = document.body;
@@ -91,7 +91,7 @@ function harness(initialUsers = [], initialSearch = "") {
   const searchInput = document.createElement("input");
   document.body.append(container, searchInput);
   class Clock extends Date { static now() { return NOW; } }
-  const context = vm.createContext({ document, StorageLogic: logic, Date: Clock });
+  const context = vm.createContext({ document, StorageLogic: logic, Date: Clock, matchMedia: () => ({ matches: mobile }) });
   context.window = context;
   vm.runInContext(source, context);
   let users = initialUsers;
@@ -110,6 +110,7 @@ function harness(initialUsers = [], initialSearch = "") {
     browser, document, searchInput, navigations, container,
     get root() { return root; },
     mount,
+    setMobile(value) { mobile = value; },
     refresh(nextUsers = users, nextSearch = search) { users = nextUsers; search = nextSearch; return mount(); },
   };
 }
@@ -136,6 +137,12 @@ function currentCrumb(h) {
   return h.root.querySelector(".storage-browser-breadcrumb").querySelectorAll("button").find((item) => item.getAttribute("aria-current") === "location");
 }
 function up(h) { h.root.querySelector(".storage-browser-controls").querySelector("button").click(); }
+function mobileRows(h) { return h.root.querySelector(".storage-browser-mobile-list").querySelectorAll("details"); }
+function mobileRow(h, name) {
+  const row = mobileRows(h).find((item) => item.querySelector(".storage-browser-mobile-name").textContent === `${name}/`);
+  assert.ok(row, `expected mobile row ${name}`);
+  return row;
+}
 
 test("shared overview ranks configured directories, keeps zero distinct from unknown, and limits the first view to eight", () => {
   const users = [user("zero", 0), { username: "missing" }, ...Array.from({ length: 9 }, (_, i) => user(`person-${i}`, i + 1))];
@@ -407,4 +414,112 @@ test("directory names and paths containing markup, quotes and backslashes remain
   assert.equal(h.document.activeElement, currentCrumb(h));
   up(h);
   assert.equal(h.document.activeElement.textContent, `${name}/`);
+});
+
+test("mobile disclosure and focus survive refresh before queued open and close toggles", () => {
+  const progress = { state: "indexing", updatedAt: new Date(NOW).toISOString(), files: 12 };
+  const data = user("alice", 100, { indexProgress: progress });
+  const h = harness([data], "", { mobile: true });
+  h.mount();
+  const original = mobileRow(h, "alice");
+  original.open = true;
+  original.querySelector("summary").focus();
+  progress.files = 24;
+  h.refresh([structuredClone(data)]);
+  let replacement = mobileRow(h, "alice");
+  assert.equal(replacement.open, true);
+  assert.equal(h.document.activeElement, replacement.querySelector("summary"));
+  assert.match(replacement.querySelector(".storage-browser-mobile-details").textContent, /24 files processed/);
+  replacement.querySelector("button").focus();
+  h.refresh();
+  replacement = mobileRow(h, "alice");
+  assert.equal(h.document.activeElement, replacement.querySelector("button"));
+  replacement.open = false;
+  replacement.querySelector("summary").focus();
+  h.refresh();
+  assert.equal(mobileRow(h, "alice").open, false);
+  assert.equal(h.document.activeElement, mobileRow(h, "alice").querySelector("summary"));
+  original.dispatch("toggle"); // A late event from a detached, still-open node.
+  h.browser.navigate("alice");
+  up(h);
+  assert.equal(mobileRow(h, "alice").open, false);
+});
+
+test("mobile Open directory, Up, refresh and viewport changes restore visible controls", () => {
+  const data = user("alice", 100, { directories: [directory("cache", 50)] });
+  const h = harness([data], "", { mobile: true });
+  h.mount();
+  mobileRow(h, "alice").open = true;
+  mobileRow(h, "alice").querySelector("button").click();
+  assert.equal(currentCrumb(h).textContent, "alice");
+  const selected = h.root.querySelector(".storage-browser-mobile-selected").querySelector("details");
+  selected.open = true;
+  selected.querySelector("summary").focus();
+  h.refresh();
+  assert.equal(h.root.querySelector(".storage-browser-mobile-selected").querySelector("details").open, true);
+  assert.equal(h.document.activeElement, h.root.querySelector(".storage-browser-mobile-selected").querySelector("summary"));
+  mobileRow(h, "cache").open = true;
+  mobileRow(h, "cache").querySelector("button").click();
+  assert.equal(currentCrumb(h).textContent, "cache");
+  up(h);
+  assert.equal(h.document.activeElement, mobileRow(h, "cache").querySelector("summary"));
+  h.setMobile(false);
+  h.refresh();
+  assert.equal(h.document.activeElement, rows(h)[0].querySelector("button"));
+  h.setMobile(true);
+  h.refresh();
+  assert.equal(h.document.activeElement, mobileRow(h, "cache").querySelector("summary"));
+  data.storage.roots[0].directories = [];
+  h.refresh([data]);
+  assert.equal(h.document.activeElement, currentCrumb(h));
+  h.searchInput.focus();
+  h.refresh();
+  assert.equal(h.document.activeElement, h.searchInput);
+});
+
+test("mobile sizes retain independent null and zero measurements, exact bytes and allocated bars", () => {
+  const users = [user("allocated-unknown", null, { apparentBytes: 0 }),
+    user("apparent-unknown", 0, { apparentBytes: null, state: "partial", complete: false })];
+  const h = harness(users, "", { mobile: true });
+  h.mount();
+  const unknown = mobileRow(h, "allocated-unknown");
+  const zero = mobileRow(h, "apparent-unknown");
+  assert.equal(unknown.querySelector(".storage-browser-mobile-size").textContent, "Unknown allocated");
+  assert.match(unknown.querySelector("summary").textContent, /Allocated unknown/);
+  assert.equal(unknown.querySelector(".storage-browser-bar").hidden, true);
+  assert.deepEqual(unknown.querySelectorAll("dd").map((item) => item.textContent), ["Unknown", "Unknown", "0 B", "0"]);
+  assert.equal(zero.querySelector(".storage-browser-mobile-size").textContent, "≥ 0 B allocated");
+  assert.match(zero.querySelector("summary").textContent, /Apparent unknown.*lower bounds/);
+  assert.equal(zero.querySelector(".storage-browser-bar").hidden, false);
+  assert.deepEqual(zero.querySelectorAll("dd").map((item) => item.textContent), ["≥ 0 B", "≥ 0", "Unknown", "Unknown"]);
+  const keys = h.root.querySelectorAll("[data-storage-browser-focus]").map((item) => item.dataset.storageBrowserFocus);
+  assert.equal(new Set(keys).size, keys.length);
+  const larger = user("large", 100, { directories: [directory("cache", 25, [], { apparentBytes: null })] });
+  h.refresh([larger, user("small", 25)]);
+  assert.equal(mobileRow(h, "small").querySelector(".storage-browser-bar-fill").style.width, "25%");
+  assert.match(h.root.textContent, /largest matching user directory in this view \(100 B\)/);
+  h.browser.navigate("large");
+  assert.match(mobileRow(h, "cache").querySelector("summary").textContent, /Apparent unknown/);
+  assert.deepEqual(mobileRow(h, "cache").querySelectorAll("dd").map((item) => item.textContent), ["25 B", "25", "Unknown", "Unknown"]);
+});
+
+test("mobile collapsed summaries expose index exceptions and activity without healthy repetition", () => {
+  const users = [user("healthy", 100), user("stale", 80, { indexedAt: "2026-10-22T00:00:00Z" }),
+    user("partial", 50, { state: "partial", complete: false, childrenTruncated: true }),
+    user("scanning", 30, { indexProgress: { state: "indexing", updatedAt: new Date(NOW).toISOString(), allocatedBytes: 999999 } }),
+    user("stopped", 20, { state: "partial", complete: false, scanLimit: "time_limit" })];
+  const h = harness(users, "", { mobile: true });
+  h.mount();
+  assert.ok(mobileRows(h).every((row) => !row.open));
+  assert.doesNotMatch(mobileRow(h, "healthy").querySelector("summary").textContent, /Fresh|Complete|index/);
+  assert.match(mobileRow(h, "stale").querySelector("summary").textContent, /Stale index/);
+  assert.match(mobileRow(h, "partial").querySelector("summary").textContent, /≥ 50 B.*Partial index.*lower bounds/);
+  assert.match(mobileRow(h, "partial").querySelector("summary").textContent, /Some subdirectories are not retained/);
+  assert.match(mobileRow(h, "scanning").querySelector("summary").textContent, /30 B.*Indexing directory metadata/);
+  assert.doesNotMatch(mobileRow(h, "scanning").querySelector("summary").textContent, /999,999|976/);
+  assert.match(mobileRow(h, "stopped").querySelector("summary").textContent, /Unknown.*Index unavailable.*Scan time limit reached/);
+  assert.equal(mobileRow(h, "healthy").querySelector("time").dateTime, "2026-10-24T11:00:00.000Z");
+  mobileRow(h, "stopped").querySelector("button").click();
+  assert.equal(mobileRows(h).length, 0);
+  assert.match(h.root.querySelector(".storage-browser-mobile-selected").querySelector("summary").textContent, /Index unavailable.*Scan time limit reached/);
 });

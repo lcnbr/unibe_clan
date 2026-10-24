@@ -8,6 +8,7 @@
   <title>Capacity &amp; storage</title>
   <link rel="stylesheet" href="/assets/styles.css">
   <link rel="stylesheet" href="/assets/terminal_layout.css">
+  <link rel="stylesheet" href="/assets/storage_focused.css">
 </head>
 <body>
   <div class="page-shell">
@@ -67,6 +68,7 @@
         <div id="accounts" class="account-table-wrap" role="region" aria-labelledby="accounts-heading" aria-describedby="usage-credits-copy" aria-busy="true" tabindex="0">
           <div class="table-skeleton" aria-hidden="true"></div>
         </div>
+        <p class="account-mobile-note">users = Linux accounts · ≥ = at least · ? = unknown</p>
         <details class="dashboard-help account-usage-help">
           <summary>About quotas and credits</summary>
           <div class="help-content">
@@ -78,10 +80,12 @@
         <p class="account-key-hint">↑↓ select account · / filter · select a column to compare</p>
       </section>
 
+      <div id="account-inspector-home" class="account-inspector-home">
       <section id="account-inspector" class="dashboard-section account-inspector" aria-labelledby="account-inspector-heading" hidden>
         <header class="section-heading account-inspector-header"><h2 id="account-inspector-heading">Selected account</h2></header>
         <div id="account-inspector-content"></div>
       </section>
+      </div>
 
       <details id="user-mapping-section" class="dashboard-section section-disclosure">
         <summary class="section-summary">
@@ -154,7 +158,7 @@
           <span id="storage-request-status" role="status">Storage loads when this tab is opened.</span>
         </div>
         <details class="dashboard-help">
-          <summary>How storage is measured and cleaned</summary>
+          <summary><span class="storage-help-wide">How storage is measured and cleaned</span><span class="storage-help-compact">Measurement &amp; cleanup</span></summary>
           <div class="help-content">
             <p class="storage-scope-copy">Choose shared directory size, shared user-owned space or home usage to rank accounts. Missing measurements sort last. Home used, quota and free space come from filesystem accounting, independently of cached Duc directory indexes.</p>
             <p class="storage-scope-copy">Shared usage counts files owned by each Linux user across the shared dataset. Background Duc indexes measure <code>/home/&lt;user&gt;</code>, <code>/shared/&lt;user&gt;</code> and, separately, host-wide <code>/common</code>; <code>/nix</code> is excluded. Completed indexes with skipped entries are lower bounds, not quota totals. Interrupted scans keep the previous index; missing indexes are unknown. Refreshing only reads cached reports.</p>

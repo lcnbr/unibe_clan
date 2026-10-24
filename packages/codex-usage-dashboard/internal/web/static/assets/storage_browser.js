@@ -198,7 +198,11 @@
             if (activity.open) openProgressKeys.add(progressKey);
             else openProgressKeys.delete(progressKey);
           });
-          const summary = node("summary", "", progress.label);
+          const shortLabel = { indexing: "Indexing", exporting: "Exporting", waiting: progress.fresh ? "Waiting" : "Last wait", failed: "Failed attempt", interrupted: "Heartbeat expired" }[progress.state] || progress.label;
+          const summary = node("summary");
+          summary.append(node("span", "storage-progress-full", progress.label), node("span", "storage-progress-compact", shortLabel));
+          summary.setAttribute("aria-label", `${shortLabel}. ${progress.label}`);
+          summary.title = progress.label;
           summary.dataset.storageBrowserFocus = progressKey;
           activity.append(summary, progressMeta(root));
           meta.append(activity);
@@ -309,7 +313,7 @@
       if (!entry) {
         rows = entries.map(({ user, root }) => ({ username: user.username, name: user.username, path: "", fullPath: root.path, user, root,
           allocated: logic.rootMeasurement(root, "allocatedBytes"), apparent: logic.rootMeasurement(root, "apparentBytes"), partial: partial(root) }));
-        next.append(node("p", "storage-browser-note", "Configured users, ranked by cached allocated size; unknown sizes come last. Each user has its own index date and freshness. Cached sizes exclude snapshots and are never added to physical storage totals."));
+        next.append(node("p", "storage-browser-note storage-browser-overview-note", "Configured users, ranked by cached allocated size; unknown sizes come last. Each user has its own index date and freshness. Cached sizes exclude snapshots and are never added to physical storage totals."));
         next.append(node("p", "storage-browser-meta", `${showAll ? rows.length : Math.min(8, rows.length)} of ${rows.length} matching shared directories`));
       } else {
         const { user, root } = entry;

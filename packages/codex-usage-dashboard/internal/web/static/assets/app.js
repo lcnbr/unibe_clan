@@ -34,6 +34,8 @@ const dashboardPalette = document.getElementById("dashboard-palette");
 const accountColumnPicker = document.getElementById("account-column-sort");
 const accountSortReverse = document.getElementById("account-sort-reverse");
 const accountOptionsLabel = document.getElementById("account-options-label");
+const accountOptionsCopy = document.getElementById("account-options-copy");
+const accountOptionsCount = document.getElementById("account-options-count");
 const accountLogic = window.AccountLogic;
 const storageLogic = window.StorageLogic;
 const renderLogic = window.RenderLogic;
@@ -159,6 +161,8 @@ function setConnection(kind, label) {
     connectionDot.classList.add(kind);
   }
   connectionLabel.textContent = label;
+  connectionDot.parentElement.dataset.connection = kind || "connecting";
+  connectionDot.title = label;
 }
 
 function titleCase(value) {
@@ -448,7 +452,10 @@ function updateViewControls(accountCount) {
   if (priorityBasisGroup.disabled !== !priorityActive) priorityBasisGroup.disabled = !priorityActive;
   const total = currentStatus && Array.isArray(currentStatus.accounts) ? currentStatus.accounts.length : 0;
   setText(selectionCount, `Showing ${accountCount} of ${total} accounts`);
-  setText(accountOptionsLabel, `${localunitarityOnly ? "Local Gmail" : "All accounts"} · options`);
+  const filterLabel = `${localunitarityOnly ? "Local Gmail" : "All accounts"} · options`;
+  setText(accountOptionsCopy, filterLabel);
+  setText(accountOptionsCount, localunitarityOnly ? " · 1" : "");
+  accountOptionsLabel.title = filterLabel;
   accountColumnPicker.value = accountColumnSort.length ? accountColumnSort[0].key : "default";
   accountSortReverse.disabled = !accountColumnSort.length;
   setText(accountSortReverse, accountColumnSort.length && accountColumnSort[0].direction === "desc" ? "↓" : "↑");
@@ -1053,7 +1060,9 @@ function renderAccountInspector(accounts) {
   metadata.append(observed);
   fragment.append(metadata);
   const balance = accountLogic.usageCreditsPresentation(account);
-  const notes = node("p", "account-inspector-notes", `${balance.detail}${/[.!?]$/.test(balance.detail) ? "" : "."}`);
+  const balanceCopy = balance.kind === "balance" ? `${balance.label} usage credits remaining, as reported by OpenAI` : balance.detail;
+  const notes = node("p", "account-inspector-notes", `${balanceCopy}${/[.!?]$/.test(balanceCopy) ? "" : "."}`);
+  notes.title = balance.detail;
   const resetCredits = resetCreditsAvailable(account);
   notes.append(` Earned reset credits: ${resetCredits === null ? "not reported" : resetCredits}.`);
   const lifetime = formattedInteger(account.lifetimeTokens);
@@ -2198,7 +2207,7 @@ function renderStorageShared() {
   freshness.append(node("span", `status-pill${stale || !known ? " warning" : ""}`,
     !known ? "Awaiting accounting" : stale ? "Stale accounting" : "ZFS accounting"),
     storageObserved(shared && shared.filesystemQuota && shared.filesystemQuota.observedAt, "No dataset report"));
-  summary.append(identity, storageMetric("Live dataset", storageLogic.quotaMeasurement(quota, "datasetBytes")),
+  summary.append(identity, storageMetric("Live data", storageLogic.quotaMeasurement(quota, "datasetBytes")),
     storageMetric("Snapshots", storageLogic.quotaMeasurement(quota, "snapshotBytes")),
     storageMetric("Available", storageLogic.quotaFree(quota)), freshness);
   const content = node("div", "storage-user-content");
@@ -2208,8 +2217,10 @@ function renderStorageShared() {
     const value = storageLogic.quotaMeasurement(quota, field);
     if (value !== null && value > 0) accounting.append(storageMetric(label, value));
   }
-  content.append(accounting);
-  content.append(node("p", "storage-root-meta", "Snapshots belong to the dataset. Cached directory estimates below exclude snapshots and have independent index dates."));
+  const accountingNotes = storageDisclosure(storageKey("host", "shared", "accounting", "notes"), "storage-dataset-notes");
+  accountingNotes.append(node("summary", "", "Accounting details"), accounting,
+    node("p", "storage-root-meta", "Snapshots belong to the dataset. Cached directory estimates below exclude snapshots and have independent index dates."));
+  content.append(accountingNotes);
   content.append(sharedDirectoryBrowser.render({ users: storageStatus.users, search: storageSearch.value }));
   wrapper.append(summary, content);
   storageSharedRoot.replaceChildren(wrapper);

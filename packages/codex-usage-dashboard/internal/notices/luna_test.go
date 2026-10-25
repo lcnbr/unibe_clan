@@ -210,6 +210,7 @@ func TestPacificDeadlineAnchorsPublicationInSourceTimezone(t *testing.T) {
 	}
 	result := workerTestUpcoming(reply)
 	result.Evidence = append(result.Evidence, analysisEvidence{PostID: root.ID, Quote: root.Text})
+	result.Timing = "Tomorrow before 10am PST"
 	result.ExpiresAt = workerTime(time.Date(2026, 10, 24, 18, 0, 0, 0, time.UTC))
 	if validateAnalysis(reply, result, published) == nil {
 		t.Fatal("accepted expiry beyond Pacific-anchored deadline")

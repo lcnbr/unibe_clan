@@ -153,7 +153,7 @@ func TestCollectorCancellationOnlyRetiresRelatedNoticeAndExpires(t *testing.T) {
 		if p.ID == correction.ID {
 			r = analysisResult{Classification: "completed", Evidence: []analysisEvidence{{PostID: p.ID, Quote: p.Text}, {PostID: first.ID, Quote: first.Text}}, RelatedIDs: []string{first.ID}}
 		}
-		queue.Posts = append(queue.Posts, queuedPost{Post: p, Result: &r})
+		queue.Posts = append(queue.Posts, queuedPost{Post: p, Result: &r, AnalysisVersion: analysisPolicyVersion})
 	}
 	s := collectorSnapshot(queue, now, false)
 	if len(s.Notices) != 1 || s.Notices[0].ID != second.ID {
@@ -303,6 +303,7 @@ func TestCollectorObservedHashReversionSelectsCurrentContent(t *testing.T) {
 				result = analysisResult{Classification: "cancelled", Evidence: []analysisEvidence{{PostID: a.ID, Quote: a.Text}}, RelatedIDs: []string{}}
 			}
 			entry.Result = &result
+			entry.AnalysisVersion = analysisPolicyVersion
 			entry.AnalyzedAt = workerTime(now)
 		}
 		if err := writeWorkerJSON(filepath.Join(dir, "queue.json"), queue, 0600, maxQueueBytes); err != nil {
@@ -331,7 +332,7 @@ func TestCollectorPruningPreservesCurrentRevisionOfPendingID(t *testing.T) {
 	r := analysisResult{Classification: "not_reset", Evidence: []analysisEvidence{}, RelatedIDs: []string{}}
 	queue := collectorQueue{Version: 1, ActiveHashes: map[string]string{a.ID: collectorPostHash(b)}, Posts: []queuedPost{
 		{Post: a, Hash: collectorPostHash(a), SeenAt: old},
-		{Post: b, Hash: collectorPostHash(b), SeenAt: old, Result: &r, AnalyzedAt: workerTime(old)},
+		{Post: b, Hash: collectorPostHash(b), SeenAt: old, Result: &r, AnalyzedAt: workerTime(old), AnalysisVersion: analysisPolicyVersion},
 	}}
 	pruneCollectorQueue(&queue, now)
 	if len(queue.Posts) != 2 {
@@ -358,6 +359,7 @@ func TestCollectorPruningPreservesOldReobservedCurrentRevision(t *testing.T) {
 	_ = mergeCollectorFeed(&queue, feedResult{Posts: []feedPost{a}}, now.Add(-2*24*time.Hour))
 	for index := range queue.Posts {
 		queue.Posts[index].Result = &r
+		queue.Posts[index].AnalysisVersion = analysisPolicyVersion
 		queue.Posts[index].AnalyzedAt = workerTime(now)
 	}
 	pruneCollectorQueue(&queue, now)
@@ -421,7 +423,7 @@ func TestCollectorRetiresAncestorOnlySeenInVerifiedContext(t *testing.T) {
 	upcoming := workerTestUpcoming(announcement)
 	upcoming.Evidence = append(upcoming.Evidence, analysisEvidence{PostID: root.ID, Quote: root.Text})
 	completed := analysisResult{Classification: "completed", Evidence: []analysisEvidence{{PostID: correction.ID, Quote: correction.Text}, {PostID: root.ID, Quote: root.Text}}, RelatedIDs: []string{root.ID}}
-	queue := collectorQueue{Version: 1, LastFetchedAt: workerTime(now), Posts: []queuedPost{{Post: announcement, Result: &upcoming}, {Post: correction, Result: &completed}}}
+	queue := collectorQueue{Version: 1, LastFetchedAt: workerTime(now), Posts: []queuedPost{{Post: announcement, Result: &upcoming, AnalysisVersion: analysisPolicyVersion}, {Post: correction, Result: &completed, AnalysisVersion: analysisPolicyVersion}}}
 	if s := collectorSnapshot(queue, now, false); len(s.Notices) != 0 {
 		t.Fatalf("context-only ancestor remained active: %+v", s)
 	}

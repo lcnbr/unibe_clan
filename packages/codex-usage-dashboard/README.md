@@ -53,15 +53,21 @@ views are not drawn until opened. Date and number formatters are reused.
 The optional `services.codexUsageDashboard.notices.enable` worker checks Tibo's
 `@thsottiaux` RSS feed, including replies, using the public mirror listed by
 XXCancel. Every newly discovered authored post is queued durably and classified
-with `gpt-6-luna`; unchanged posts are not analyzed again. The host timer runs
-ten minutes after each completed pass and respects the feed's forty-minute TTL.
+with `gpt-6-luna`; unchanged posts reuse results under the same analysis policy.
+Policy upgrades reanalyze retained posts, including previous exclusions. The host
+timer runs ten minutes after each completed pass and respects the feed's forty-minute TTL.
 RSS is a bounded recent feed, so collection does not guarantee a complete
 historical timeline or immediate delivery of new posts.
 
 Only explicit upcoming Codex quota-reset announcements produce a banner, with
 the stated audience, timing, and `https://xxcancel.com/thsottiaux/status/...`
-source links. Replies need verified thread context. Speculation, requests,
-completed resets and account-specific support credits do not produce upcoming
+source links. Replies need verified thread context. Numbered daily updates may
+also use up to four verified earlier authored updates from the preceding seven
+days to establish Codex scope; this background cannot supply the current event's
+timing, audience, quotations or correction links. A reset mention alone is not
+upcoming confirmation. Explicit midnight deadlines use the publication's local
+calendar day in the stated zone, and a deadline is not an exact reset instant.
+Speculation, requests, completed resets and account-specific support credits do not produce upcoming
 notices. Pending analyses suppress notices until the queue is caught up;
 corrections and expiry retire them. Announcements never change observed quota,
 account reset times, balances or reset history.

@@ -19,6 +19,9 @@ import (
 const maxQueuePosts = 2000
 const maxQueueBytes = 32 << 20
 
+// Increment when classifier inputs, policy or validation meaning changes.
+const analysisPolicyVersion = 3
+
 type collectorOptions struct {
 	stateDir        string
 	codexBin        string
@@ -28,13 +31,21 @@ type collectorOptions struct {
 }
 
 type queuedPost struct {
-	Post           feedPost        `json:"post"`
-	Hash           string          `json:"hash"`
-	SeenAt         time.Time       `json:"seenAt"`
-	Attempts       int             `json:"attempts"`
-	AnalyzedAt     *time.Time      `json:"analyzedAt,omitempty"`
-	Result         *analysisResult `json:"result,omitempty"`
-	ContextPending bool            `json:"contextPending,omitempty"`
+	Post            feedPost        `json:"post"`
+	Hash            string          `json:"hash"`
+	SeenAt          time.Time       `json:"seenAt"`
+	Attempts        int             `json:"attempts"`
+	AnalyzedAt      *time.Time      `json:"analyzedAt,omitempty"`
+	Result          *analysisResult `json:"result,omitempty"`
+	ContextPending  bool            `json:"contextPending,omitempty"`
+	AnalysisVersion int             `json:"analysisVersion,omitempty"`
+	// RevisionOnly retains authored provenance after the analysis retention
+	// window, without retaining the expired analysis's own dependencies.
+	RevisionOnly bool `json:"revisionOnly,omitempty"`
+}
+
+func (entry queuedPost) pending() bool {
+	return !entry.RevisionOnly && (entry.Result == nil || entry.ContextPending || entry.AnalysisVersion != analysisPolicyVersion)
 }
 
 type collectorQueue struct {
@@ -54,6 +65,10 @@ type collectorQueue struct {
 type collectorFeed interface {
 	fetch(context.Context, string, string) (feedResult, error)
 	context(context.Context, feedPost) ([]feedPost, error)
+}
+
+type collectorQuoteFeed interface {
+	quoteContext(context.Context, feedPost) (*feedPost, error)
 }
 
 // RunCollector performs one bounded collection/analysis pass. A timer may invoke
@@ -155,7 +170,7 @@ func collectOnce(ctx context.Context, opts collectorOptions, feed collectorFeed,
 	}
 	indices := make([]int, 0, len(queue.Posts))
 	for index, entry := range queue.Posts {
-		if entry.Result == nil || entry.ContextPending {
+		if entry.pending() {
 			indices = append(indices, index)
 		}
 	}
@@ -184,6 +199,7 @@ func collectOnce(ctx context.Context, opts collectorOptions, feed collectorFeed,
 		entry.Attempts++
 		post := entry.Post
 		contextFailed := false
+		quotePending := false
 		if post.Reply {
 			contextPosts, contextErr := feed.context(ctx, post)
 			if contextErr != nil {
@@ -195,22 +211,51 @@ func collectOnce(ctx context.Context, opts collectorOptions, feed collectorFeed,
 				}
 			}
 		}
+		if source, ok := feed.(collectorQuoteFeed); ok {
+			quoted, quoteErr := source.quoteContext(ctx, post)
+			if quoteErr != nil {
+				contextFailed = true
+				// Failure before discovering a quote ID is still incomplete
+				// coverage. Retry discovery instead of caching an exclusion.
+				quotePending = true
+			} else {
+				post.QuoteID, post.QuoteContext = "", nil
+				if quoted != nil {
+					target := *quoted
+					ancestors := target.Context
+					target.Context, target.SeriesContext, target.QuoteID, target.QuoteContext = nil, nil, "", nil
+					post.QuoteID = target.ID
+					post.QuoteContext = append([]feedPost{target}, ancestors...)
+				}
+			}
+		}
+		post.SeriesContext = collectorSeriesContext(queue, post)
 		result, analysisErr := analyzer.analyze(ctx, post)
 		analyzedAt := clock().UTC()
 		// Independently validate injected analyzers as well as the real CLI.
 		if analysisErr == nil {
+			result = excludePastAnnouncement(post, result, analyzedAt)
 			analysisErr = validateAnalysis(post, result, analyzedAt)
 		}
 		if analysisErr != nil {
 			analysisFailed = true
 		} else {
+			// Retain background only when the saved result needs it for Codex
+			// scope. Ordinary updates/exclusions should not build a permanent
+			// chain of historical background dependencies during pruning.
+			withoutBackground := post
+			withoutBackground.SeriesContext = nil
+			if validateAnalysis(withoutBackground, result, analyzedAt) == nil {
+				post = withoutBackground
+			}
 			entry.Post = post
 			entry.AnalyzedAt, entry.Result = workerTime(analyzedAt), &result
+			entry.AnalysisVersion = analysisPolicyVersion
 			// Uncertain is a finished, ineligible classification. Foreign-parent
 			// replies often cannot supply same-author context; they must not
 			// block every later, explicitly supported announcement indefinitely.
 			// Retry an actionable correction whose context is still unavailable.
-			entry.ContextPending = contextFailed && (result.Classification == "completed" || result.Classification == "cancelled")
+			entry.ContextPending = quotePending || contextFailed && (result.Classification == "completed" || result.Classification == "cancelled")
 			analysisFailed = analysisFailed || entry.ContextPending
 			queue.LastAnalyzedAt = workerTime(analyzedAt)
 		}
@@ -252,15 +297,18 @@ func readCollectorQueue(path string) (collectorQueue, error) {
 	knownHashes := map[string]map[string]bool{}
 	for _, entry := range queue.Posts {
 		key := entry.Post.ID + ":" + entry.Hash
-		if !validPostID(entry.Post.ID) || entry.Post.Text == "" || len(entry.Post.Text) > 64<<10 || !validNoticeTime(entry.Post.PublishedAt) || !validNoticeTime(entry.SeenAt) || entry.Hash != collectorPostHash(entry.Post) || entry.Attempts < 0 || seen[key] || len(entry.Post.Context) > 4 {
+		if !validPostID(entry.Post.ID) || entry.Post.Text == "" || len(entry.Post.Text) > 64<<10 || !validNoticeTime(entry.Post.PublishedAt) || !validNoticeTime(entry.SeenAt) || entry.Hash != collectorPostHash(entry.Post) || entry.Attempts < 0 || seen[key] || len(entry.Post.Context) > 4 || entry.AnalysisVersion < 0 || entry.AnalysisVersion > analysisPolicyVersion || (entry.Result == nil && entry.AnalysisVersion != 0) || (entry.AnalysisVersion < 2 && (len(entry.Post.SeriesContext) != 0 || entry.Post.QuoteID != "" || len(entry.Post.QuoteContext) != 0)) {
 			return collectorQueue{}, errors.New("collector queue contains invalid post")
+		}
+		if entry.RevisionOnly && (entry.Result != nil || entry.AnalyzedAt != nil || entry.ContextPending || entry.AnalysisVersion != 0 || entry.Attempts != 0 || entry.Post.ParentID != "" || len(entry.Post.Context) != 0 || len(entry.Post.SeriesContext) != 0 || entry.Post.QuoteID != "" || len(entry.Post.QuoteContext) != 0) {
+			return collectorQueue{}, errors.New("collector queue contains invalid revision provenance")
 		}
 		seen[key] = true
 		if knownHashes[entry.Post.ID] == nil {
 			knownHashes[entry.Post.ID] = map[string]bool{}
 		}
 		knownHashes[entry.Post.ID][entry.Hash] = true
-		if entry.Result != nil && (entry.AnalyzedAt == nil || validateAnalysis(entry.Post, *entry.Result, *entry.AnalyzedAt) != nil) {
+		if entry.Result != nil && (entry.AnalyzedAt == nil || !validNoticeTime(*entry.AnalyzedAt) || validateAnalysisVersion(entry.Post, *entry.Result, *entry.AnalyzedAt, entry.AnalysisVersion) != nil) {
 			return collectorQueue{}, errors.New("collector queue contains invalid analysis")
 		}
 	}
@@ -273,6 +321,18 @@ func readCollectorQueue(path string) (collectorQueue, error) {
 	for id, hash := range queue.ActiveHashes {
 		if !knownHashes[id][hash] {
 			return collectorQueue{}, errors.New("collector queue contains invalid current revision")
+		}
+	}
+	for _, entry := range queue.Posts {
+		if validateSeriesContext(entry.Post) != nil {
+			return collectorQueue{}, errors.New("collector queue contains invalid series background")
+		}
+		for _, background := range entry.Post.SeriesContext {
+			// Saved background must match an authored revision we actually
+			// collected. Later feed edits can change which revision is active.
+			if !knownHashes[background.ID][collectorPostHash(background)] {
+				return collectorQueue{}, errors.New("collector queue contains unobserved series background")
+			}
 		}
 	}
 	return queue, nil
@@ -289,18 +349,55 @@ func collectorPostHash(post feedPost) string {
 }
 
 func pruneCollectorQueue(queue *collectorQueue, now time.Time) {
-	kept := make([]queuedPost, 0, len(queue.Posts))
-	retainedIDs := map[string]bool{}
-	for _, entry := range queue.Posts {
-		if entry.Result == nil || entry.ContextPending || entry.SeenAt.After(now.Add(-30*24*time.Hour)) {
-			retainedIDs[entry.Post.ID] = true
+	byRevision := map[string]int{}
+	for index, entry := range queue.Posts {
+		byRevision[entry.Post.ID+":"+entry.Hash] = index
+	}
+	keep := make([]bool, len(queue.Posts))
+	full := make([]bool, len(queue.Posts))
+	var pending []int
+	retainAnalysis := func(index int) {
+		keep[index] = true
+		if !full[index] {
+			full[index] = true
+			pending = append(pending, index)
 		}
 	}
-	for _, entry := range queue.Posts {
+	for index, entry := range queue.Posts {
+		// Apply the existing retention window before policy replay. Historical
+		// completed work must not become permanently pending on an upgrade.
+		if !entry.RevisionOnly && (entry.Result == nil || entry.ContextPending || entry.SeenAt.After(now.Add(-30*24*time.Hour))) {
+			retainAnalysis(index)
+		}
+	}
+	for len(pending) > 0 {
+		index := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		entry := queue.Posts[index]
 		// Keep the selected revision whenever ANY revision in its family
-		// survives. A known A reobserved after B may have the oldest SeenAt.
-		keepCurrent := retainedIDs[entry.Post.ID] && queue.ActiveHashes[entry.Post.ID] == entry.Hash
-		if entry.Result == nil || entry.ContextPending || keepCurrent || entry.SeenAt.After(now.Add(-30*24*time.Hour)) {
+		// survives, including an older revision supplying saved background.
+		if active, ok := byRevision[entry.Post.ID+":"+queue.ActiveHashes[entry.Post.ID]]; ok {
+			if !queue.Posts[active].RevisionOnly {
+				retainAnalysis(active)
+			} else {
+				keep[active] = true
+			}
+		}
+		for _, background := range entry.Post.SeriesContext {
+			if source, ok := byRevision[background.ID+":"+collectorPostHash(background)]; ok {
+				keep[source] = true
+				if active, ok := byRevision[background.ID+":"+queue.ActiveHashes[background.ID]]; ok {
+					keep[active] = true
+				}
+			}
+		}
+	}
+	kept := make([]queuedPost, 0, len(queue.Posts))
+	for index, entry := range queue.Posts {
+		if keep[index] {
+			if !full[index] {
+				entry = queuedPost{Post: seriesPost(entry.Post), Hash: entry.Hash, SeenAt: entry.SeenAt, RevisionOnly: true}
+			}
 			kept = append(kept, entry)
 		}
 	}
@@ -321,15 +418,23 @@ func mergeCollectorFeed(queue *collectorQueue, result feedResult, now time.Time)
 		return nil
 	}
 	known := map[string]bool{}
-	for _, entry := range queue.Posts {
+	archived := map[string]int{}
+	for index, entry := range queue.Posts {
 		known[entry.Post.ID+":"+entry.Hash] = true
+		if entry.RevisionOnly {
+			archived[entry.Post.ID+":"+entry.Hash] = index
+		}
 	}
 	newEntries := []queuedPost{}
+	var revived []int
 	observed := map[string]string{}
 	for _, post := range result.Posts {
 		if !validPostID(post.ID) || post.Text == "" || len(post.Text) > 64<<10 || !validNoticeTime(post.PublishedAt) || post.PublishedAt.After(now.Add(5*time.Minute)) {
 			return errors.New("feed contained invalid authored post")
 		}
+		// Feed observations carry authored content only. Neither background
+		// nor ancestry can enter through a caller-supplied feed field.
+		post.ParentID, post.Context, post.SeriesContext, post.QuoteID, post.QuoteContext = "", nil, nil, "", nil
 		hash := collectorPostHash(post)
 		if previous, ok := observed[post.ID]; ok && previous != hash {
 			return errors.New("feed contains conflicting current revisions")
@@ -337,6 +442,10 @@ func mergeCollectorFeed(queue *collectorQueue, result feedResult, now time.Time)
 		observed[post.ID] = hash
 		key := post.ID + ":" + hash
 		if known[key] {
+			if index, ok := archived[key]; ok {
+				revived = append(revived, index)
+				delete(archived, key)
+			}
 			continue
 		}
 		known[key] = true
@@ -344,6 +453,10 @@ func mergeCollectorFeed(queue *collectorQueue, result feedResult, now time.Time)
 	}
 	if len(queue.Posts)+len(newEntries) > maxQueuePosts {
 		return errors.New("collector queue capacity exhausted")
+	}
+	for _, index := range revived {
+		queue.Posts[index].RevisionOnly = false
+		queue.Posts[index].SeenAt = now
 	}
 	queue.Posts = append(queue.Posts, newEntries...)
 	if queue.ActiveHashes == nil {
@@ -378,7 +491,10 @@ func collectorSnapshot(queue collectorQueue, now time.Time, unavailable bool) Sn
 		if active, ok := queue.ActiveHashes[entry.Post.ID]; !ok || active == entry.Hash {
 			latest[entry.Post.ID] = index
 		}
-		if entry.Result == nil || entry.ContextPending {
+		if entry.RevisionOnly {
+			continue
+		}
+		if entry.pending() {
 			snapshot.PendingPosts++
 		} else {
 			snapshot.AnalyzedPosts++
@@ -404,7 +520,7 @@ func collectorSnapshot(queue collectorQueue, now time.Time, unavailable bool) Sn
 			for _, id := range entry.Result.RelatedIDs {
 				// Ancestors may have been obtained only through verified context
 				// and never appeared in the bounded RSS queue themselves.
-				for _, ancestor := range entry.Post.Context {
+				for _, ancestor := range eventContext(entry.Post) {
 					if ancestor.ID == id && !ancestor.PublishedAt.After(entry.Post.PublishedAt) {
 						retired[id] = true
 					}

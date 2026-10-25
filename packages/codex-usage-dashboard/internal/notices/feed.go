@@ -37,6 +37,18 @@ type feedPost struct {
 	Reply       bool       `json:"reply"`
 	ParentID    string     `json:"parentId,omitempty"`
 	Context     []feedPost `json:"context,omitempty"`
+	// SeriesContext is authored background, never reply ancestry or evidence
+	// for this event's timing, audience, or retirement links.
+	SeriesContext []feedPost `json:"seriesContext,omitempty"`
+	// A verified self-quote and its actual ancestors are separate from this
+	// post's own reply chain. QuoteContext starts with QuoteID itself.
+	QuoteID      string     `json:"quoteId,omitempty"`
+	QuoteContext []feedPost `json:"quoteContext,omitempty"`
+}
+
+func eventContext(post feedPost) []feedPost {
+	context := append([]feedPost{}, post.Context...)
+	return append(context, post.QuoteContext...)
 }
 
 type feedResult struct {

@@ -57,11 +57,28 @@
         # Clan wide settings. (Required)
         meta.name = "unibe-clan"; # Ensure to choose a unique name.
 
+        modules.resstore = import ./service-modules/resstore.nix;
         modules.tailscale = import ./service-modules/tailscale.nix;
         modules.amp-runner = import ./service-modules/amp-runner.nix;
         modules.nixci-cache = import ./service-modules/nixci-cache.nix;
+        modules.cargo-dyndrv-store = import ./service-modules/cargo-dyndrv-store.nix;
         modules.codex-usage-dashboard = import ./service-modules/codex-usage-dashboard.nix {
           inherit inputs;
+        };
+
+        inventory.instances.resstore = {
+          module = {
+            name = "resstore";
+            input = "self";
+          };
+          roles.client.machines.itphlies.settings.members = [
+            "lcnbr"
+            "kaapo"
+            "nfink"
+            "vhirschi"
+            "ben"
+            "cedric"
+          ];
         };
 
         inventory.instances.tailscale = {
@@ -82,6 +99,14 @@
             input = "self";
           };
           roles.host.machines.itphlies = { };
+        };
+
+        inventory.instances.cargo-dyndrv-store = {
+          module = {
+            name = "cargo-dyndrv-store";
+            input = "self";
+          };
+          roles.default.machines.itphlies = {};
         };
 
         inventory.instances.nixci-cache = {

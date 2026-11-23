@@ -1,9 +1,27 @@
 {
   config,
+  lib,
   pkgs,
   ...
 }: let
   userData = import config.unibe.userListFile;
+  sharedMounts = lib.filter (lib.hasPrefix "/shared/")
+    (map (fs: fs.mountPoint) (builtins.attrValues config.fileSystems));
+  sharedCleanupGuard = ''
+    isUserSharedDirectory() {
+      local path=$1 mount
+      for mount in /shared/deleted-users ${lib.escapeShellArgs sharedMounts}; do
+        if [[ "$mount" == "$path" || "$mount" == "$path/"* ]]; then
+          return 1
+        fi
+      done
+      # A mount from the previous generation can still be active during a switch.
+      if ${pkgs.util-linux}/bin/findmnt --kernel --nocanonicalize --mountpoint "$path" >/dev/null; then
+        return 1
+      fi
+      [[ ! -L "$path" && -d "$path" ]]
+    }
+  '';
 in {
   # ZFS configuration
   boot.supportedFilesystems = ["zfs"];
@@ -47,6 +65,7 @@ in {
   # Activation script to clean up orphaned shared directories immediately during deployment
   system.activationScripts.cleanupOrphanedSharedDirs = {
     text = ''
+      ${sharedCleanupGuard}
       echo "Checking for orphaned shared directories during activation..."
 
       # Get current list of configured users
@@ -54,14 +73,9 @@ in {
 
       # Check existing shared directories
       if [[ -d /shared ]]; then
-        for shared_dir in /shared/*/; do
-          if [[ -d "$shared_dir" ]]; then
+        for shared_dir in /shared/*; do
+          if isUserSharedDirectory "$shared_dir"; then
             dir_name=$(basename "$shared_dir")
-
-            # Skip special directories
-            if [[ "$dir_name" == "deleted-users" ]]; then
-              continue
-            fi
 
             # Check if this user is still configured
             user_found=false
@@ -122,6 +136,7 @@ in {
       export ZFS_USER_BASH_BIN=${pkgs.bash}/bin/bash
       export ZFS_USER_SED_BIN=${pkgs.gnused}/bin/sed
 
+      ${sharedCleanupGuard}
       # Check if ZFS pool exists
       if ${pkgs.zfs}/bin/zfs list zroot/local/home >/dev/null 2>&1; then
         echo "Managing per-user ZFS datasets..."
@@ -204,7 +219,7 @@ in {
 
                 # Clean up shared directory for the deleted user
                 SHARED_DIR="/shared/$existing_user"
-                if [ -d "$SHARED_DIR" ]; then
+                if isUserSharedDirectory "$SHARED_DIR"; then
                   echo "Backing up and removing shared directory: $SHARED_DIR"
 
                   # Create backup of shared directory content if it exists and has files
@@ -234,14 +249,9 @@ in {
         # Also check for orphaned shared directories (not tied to ZFS datasets)
         echo "Checking for orphaned shared directories..."
         if [[ -d /shared ]]; then
-          for shared_dir in /shared/*/; do
-            if [[ -d "$shared_dir" ]]; then
+          for shared_dir in /shared/*; do
+            if isUserSharedDirectory "$shared_dir"; then
               dir_name=$(basename "$shared_dir")
-
-              # Skip special directories
-              if [[ "$dir_name" == "deleted-users" ]]; then
-                continue
-              fi
 
               # Check if this user is still configured
               user_found=false
@@ -282,14 +292,9 @@ in {
         # Still check for orphaned shared directories even without ZFS
         echo "Checking for orphaned shared directories (non-ZFS mode)..."
         if [[ -d /shared ]]; then
-          for shared_dir in /shared/*/; do
-            if [[ -d "$shared_dir" ]]; then
+          for shared_dir in /shared/*; do
+            if isUserSharedDirectory "$shared_dir"; then
               dir_name=$(basename "$shared_dir")
-
-              # Skip special directories
-              if [[ "$dir_name" == "deleted-users" ]]; then
-                continue
-              fi
 
               # Check if this user is still configured
               user_found=false

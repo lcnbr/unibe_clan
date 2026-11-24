@@ -31,7 +31,27 @@
           '';
         };
 
-        fileSystems."/shared/itp_localunitaritydata" = {
+        # CIFS with nounix shows every file as root-owned, so non-root chmod
+        # fails with EPERM (breaking git's config.lock handling). `noperm`
+        # skips client-side permission checks; access stays restricted to the
+        # resstore group by mounting below a local root:resstore 0750 parent.
+        systemd.tmpfiles.rules = [
+          "d /shared/.resstore 0750 root resstore -"
+          "L /shared/itp_localunitaritydata - - - - /shared/.resstore/itp_localunitaritydata"
+        ];
+
+        # forceuid makes every repo on the share look root-owned to git.
+        programs.git.enable = true;
+        programs.git.config = [
+          {
+            safe.directory = [
+              "/shared/.resstore/itp_localunitaritydata/*"
+              "/shared/itp_localunitaritydata/*"
+            ];
+          }
+        ];
+
+        fileSystems."/shared/.resstore/itp_localunitaritydata" = {
           device = "//resstore.unibe.ch/itp_localunitaritydata";
           fsType = "cifs";
           options = [
@@ -42,6 +62,7 @@
             "forceuid"
             "forcegid"
             "nounix"
+            "noperm"
             "file_mode=0660"
             "dir_mode=0770"
             "nosuid"

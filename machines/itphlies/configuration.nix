@@ -23,6 +23,9 @@ in {
 
   unibe.userListFile = ../../user-lists/itphlies.nix;
 
+  # Previously a hand-written /etc/gitconfig entry.
+  programs.git.config = [{safe.directory = ["/common/dev/gammaloop/docs"];}];
+
   users.users =
     lib.genAttrs
     (map (u: u.name) userData.users)

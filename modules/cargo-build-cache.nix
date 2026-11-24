@@ -7,6 +7,13 @@
 let
   userData = import config.unibe.userListFile;
   accounts = map (user: "${user.name}:${toString user.uid}") userData.users;
+  cacheRoot = "/common/build-cache";
+  agentRule = builtins.readFile ./cargo-build-cache-agent-rule.md;
+  sessionGuard =
+    lib.replaceStrings
+      [ "@cacheRoot@" "@id@" ]
+      [ cacheRoot "${pkgs.coreutils}/bin/id" ]
+      (builtins.readFile ./cargo-build-cache-session.sh);
 in
 {
   assertions = [
@@ -48,5 +55,20 @@ in
       UMask = "0077";
       ExecStart = "${pkgs.bash}/bin/bash ${./cargo-build-cache-init.sh} ${lib.escapeShellArgs accounts}";
     };
+  };
+
+  # ~/.cargo/config.toml is read only from the active Cargo home, so any script
+  # that points CARGO_HOME elsewhere silently built in target/ again. PAM sets
+  # the same per-account template for every login, su/sudo and systemd --user
+  # session ($USER becomes @{PAM_USER}). An explicit CARGO_BUILD_BUILD_DIR or
+  # --build-dir still takes precedence.
+  environment.sessionVariables.CARGO_BUILD_BUILD_DIR = "${cacheRoot}/$USER/{workspace-path-hash}";
+  environment.extraInit = sessionGuard;
+
+  # The same rule for every agent harness: Claude Code's managed memory and
+  # Codex's system config layer (each account's own config can still override).
+  environment.etc."claude-code/CLAUDE.md".text = agentRule;
+  environment.etc."codex/config.toml".source = (pkgs.formats.toml { }).generate "codex-system-config.toml" {
+    developer_instructions = agentRule;
   };
 }

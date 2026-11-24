@@ -63,11 +63,49 @@ Set `unibe.cargoBuildCache.enable = false` before managing a custom Cargo config
 with `programs.cargo` or another module. The tiny generated config intentionally
 does not require a TOML formatter or pull compiler dependencies from old pins.
 
-Keep the normal `CARGO_HOME`. Project recipes intentionally using a different
-Cargo home do not read this user config and remain isolated. Cargo older than
-1.91 does not implement `build.build-dir`; do not silently replace pinned
-toolchains to enable this feature. Do not set one global `CARGO_TARGET_DIR`
-across projects as a workaround: that moves final binaries and can break scripts.
+Cargo reads this user config only from the active Cargo home, so a recipe that
+sets a different `CARGO_HOME` does not see it. The host therefore also exports
+`CARGO_BUILD_BUILD_DIR=/common/build-cache/$USER/{workspace-path-hash}` through
+`environment.sessionVariables` (next section). Cargo older than 1.91 does not
+implement `build.build-dir`; do not silently replace pinned toolchains to enable
+this feature. Do not set one global `CARGO_TARGET_DIR` across projects as a
+workaround: that moves final binaries and can break scripts.
+
+## Session variable and agent rule (2026-11-24)
+
+An audit on 2026-11-24 found about 2.7 T of Cargo intermediates outside the
+cache, more than the cache itself held. All post-rollout builds used Cargo
+1.92 or newer, so the config key was understood. The intermediates had three
+causes:
+
+- 2.09 T: project and agent `env.sh` scripts set `CARGO_HOME` (which drops
+  `~/.cargo/config.toml`) or set `CARGO_BUILD_BUILD_DIR` explicitly.
+- 554 G: builds from before Home Manager activated the config for each account.
+  Activation happened between 2026-10-15 and 2026-10-24, not on the rollout day.
+- 73 G: other builds in default `target/` directories.
+
+Two host-level additions in `modules/cargo-build-cache.nix` address this:
+
+- `environment.sessionVariables.CARGO_BUILD_BUILD_DIR` applies per account via
+  PAM (`$USER` becomes `@{PAM_USER}`) to every login, su/sudo and
+  `systemd --user` session, and via `/etc/set-environment` to shells. The env
+  var survives a changed `CARGO_HOME` and outranks project `.cargo/config.toml`.
+  An explicit `CARGO_BUILD_BUILD_DIR` or `--build-dir` still wins, which keeps
+  hermetic temporary runners working. `cargo-build-cache-session.sh` repairs an
+  export made without `USER`, or drops it so the user config applies. Root
+  sessions resolve to `/common/build-cache/root`, which neither the init service
+  nor pruning manages. Long-running processes (T3, Codex app servers, user
+  managers) pick the variable up only after they restart.
+- `modules/cargo-build-cache-agent-rule.md` is installed as Claude Code's managed
+  memory (`/etc/claude-code/CLAUDE.md`) and as Codex's system-layer
+  `developer_instructions` (`/etc/codex/config.toml`). Both were verified with
+  Claude Code 2.1.330 and Codex 0.163 (`codex debug prompt-input`). An account's
+  own `developer_instructions` would shadow the Codex copy; none set one.
+  New agent sessions read it, running ones do not.
+
+Temporary-path builds that only change `CARGO_HOME` now land in the cache under
+a fresh hash. Pruning keeps their `build/` outputs, so such hashes can
+accumulate.
 
 ## Audit boundary (2026-10-15)
 
@@ -86,7 +124,8 @@ Cargo 1.92 and Home Manager Cargo 1.98.1. The other accounts normally obtain Car
 from project development shells.
 
 Pyamplicol's isolated/offline just recipes intentionally override both
-`CARGO_HOME` and `CARGO_TARGET_DIR`; those do not inherit this setting. The
+`CARGO_HOME` and `CARGO_TARGET_DIR`; they did not inherit this setting until the
+2026-11-24 session variable (see "Session variable and agent rule"). The
 checked gammaloop launchers rely on final `target/<profile>/gammaloop` binaries,
 which retain their paths. Temporary-workspace recipes get different cache hashes
 and may reuse fewer intermediates. No arbitrary research-script compatibility

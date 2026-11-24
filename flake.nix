@@ -207,6 +207,7 @@
               home-manager = inputs.home-manager;
             };
             cargo-build-cache-init = import ./modules/tests/cargo-build-cache-init-test.nix { inherit pkgs; };
+            cargo-build-cache-session = import ./modules/tests/cargo-build-cache-session-test.nix { inherit pkgs; };
             cargo-cache-prune = import ./modules/tests/cargo-cache-prune-test.nix { inherit pkgs; };
             cargo-cache-pruning-module = import ./modules/tests/cargo-cache-pruning-module-test.nix { inherit pkgs; };
           }

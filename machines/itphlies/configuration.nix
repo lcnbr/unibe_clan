@@ -19,6 +19,7 @@ in {
     ../../modules/codex-agent-limit.nix
     ../../modules/cargo-build-cache.nix
     ../../modules/cargo-cache-pruning.nix
+    ../../modules/numtide-cache.nix
   ];
 
   unibe.userListFile = ../../user-lists/itphlies.nix;

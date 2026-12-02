@@ -78,6 +78,10 @@
             "vhirschi"
             "ben"
             "cedric"
+            "codex-1"
+            "codex-2"
+            "codex-3"
+            "codex-4"
           ];
         };
 

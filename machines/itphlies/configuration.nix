@@ -120,6 +120,16 @@ in {
   networking.defaultGateway.address = "130.92.184.1";
   networking.nameservers = ["130.92.9.52" "130.92.9.53"];
 
+  # Allow incoming TCP 5400 on eno1np0 only from UBELIX compute and submit subnets.
+  networking.firewall.extraCommands = ''
+    iptables -w -A nixos-fw -i eno1np0 -p tcp -s 172.18.13.0/24 --dport 5400 -j nixos-fw-accept
+    iptables -w -A nixos-fw -i eno1np0 -p tcp -s 130.92.20.0/26 --dport 5400 -j nixos-fw-accept
+  '';
+  networking.firewall.extraStopCommands = ''
+    iptables -w -D nixos-fw -i eno1np0 -p tcp -s 172.18.13.0/24 --dport 5400 -j nixos-fw-accept 2>/dev/null || true
+    iptables -w -D nixos-fw -i eno1np0 -p tcp -s 130.92.20.0/26 --dport 5400 -j nixos-fw-accept 2>/dev/null || true
+  '';
+
   boot.initrd.systemd.enable = true;
 
   boot.initrd.systemd.emergencyAccess = true;

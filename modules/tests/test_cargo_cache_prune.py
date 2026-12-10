@@ -395,14 +395,35 @@ class PruneTests(unittest.TestCase):
         return prune.process_stale_unit(self.scope, self.account, (self.account.name, *parts), self.cutoff, apply,
                                         activity_reader=activity_reader or (lambda **kwargs: prune.Activity()))
 
-    def test_stale_units_cover_custom_and_hybrid_but_not_cargo_layout(self):
+    def test_stale_units_cover_workspace_custom_and_hybrid_trees(self):
         self.stale_tree("custom-target")
         self.stale_tree("ab", "hybrid-" + "f" * 64)
         units = list(prune.stale_units(self.scope, self.account, prune.Counter()))
         self.assertIn((self.account.name, "custom-target"), units)
         self.assertIn((self.account.name, "ab", "hybrid-" + "f" * 64), units)
-        self.assertNotIn(self.parts[:3], units)
+        self.assertIn(self.parts[:3], units)
         self.assertNotIn((self.account.name, "ab"), units)
+
+    def test_untouched_cargo_workspace_hash_dir_is_removed_whole(self):
+        artifact = self.artifact()
+        (self.profile / "final-binary").write_bytes(b"bin")
+        self.old(self.profile / "final-binary")
+        self.old(self.profile / ".cargo-build-lock")
+        workspace = self.cache.joinpath(*self.parts[:3])
+        self.old(workspace)
+        report = self.stale(self.parts[1:3])
+        self.assertFalse(workspace.exists())
+        self.assertFalse(artifact.exists())
+        self.assertEqual(report["removedUnits"], 1)
+
+    def test_recent_file_in_workspace_hash_dir_keeps_it_for_the_profile_pass(self):
+        artifact = self.artifact()
+        young = self.artifact("libyoung-0123456789abcdef.rmeta")
+        os.utime(young, ns=(self.cutoff + 1, self.cutoff + 1))
+        self.old(self.cache.joinpath(*self.parts[:3]))
+        self.stale(self.parts[1:3])
+        self.assertTrue(young.exists())
+        self.assertTrue(artifact.exists())
 
     def test_untouched_custom_tree_is_removed_whole(self):
         root = self.stale_tree("custom-target")
@@ -433,11 +454,19 @@ class PruneTests(unittest.TestCase):
         self.assertTrue(report["activityScanSkipped"])
         self.assertEqual(report["reasons"]["recent-entry"], 1)
 
-    def test_recent_directory_preserves_tree(self):
+    def test_recent_unit_directory_preserves_tree(self):
         root = self.stale_tree("custom-target")
-        os.utime(root / "release", ns=(self.cutoff + 1, self.cutoff + 1))
-        self.stale(("custom-target",))
+        os.utime(root, ns=(self.cutoff + 1, self.cutoff + 1))
+        report = self.stale(("custom-target",))
         self.assertTrue((root / "release" / "tool").exists())
+        self.assertEqual(report["reasons"]["recent-entry"], 1)
+
+    def test_inner_directory_times_alone_do_not_preserve_tree(self):
+        # Deleting old files (e.g. the profile pass) rewrites directory mtimes.
+        root = self.stale_tree("custom-target")
+        os.utime(root / "release" / "deps", ns=(self.cutoff + 1, self.cutoff + 1))
+        self.stale(("custom-target",))
+        self.assertFalse(root.exists())
 
     def test_source_checkout_inside_cache_is_preserved(self):
         root = self.stale_tree("worktree")

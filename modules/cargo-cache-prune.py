@@ -588,8 +588,8 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
 
 
 def stale_units(scope, account, reasons):
-    """Entries outside Cargo's <2hex>/<14hex> layout: custom target directories
-    and tool build trees such as cargo-dyndrv's <2hex>/hybrid-<hash>."""
+    """Whole build trees: Cargo's <2hex>/<14hex> workspace build dirs, custom
+    target directories, and tool trees such as cargo-dyndrv's <2hex>/hybrid-<hash>."""
     try:
         with scope.open_relative((account.name,), account.uid) as user_fd:
             for prefix in entries(user_fd):
@@ -601,8 +601,7 @@ def stale_units(scope, account, reasons):
                 try:
                     with scope.open_relative((account.name, prefix.name), account.uid) as prefix_fd:
                         for suffix in entries(prefix_fd):
-                            if not re.fullmatch(r"[0-9a-f]{14}", suffix.name):
-                                yield (account.name, prefix.name, suffix.name)
+                            yield (account.name, prefix.name, suffix.name)
                 except (OSError, Refuse):
                     reasons["unsafe-workspace-hash"] += 1
     except FileNotFoundError:
@@ -617,7 +616,10 @@ def touched(info, cutoff):
     return info.st_mtime_ns > cutoff or info.st_ctime_ns > cutoff
 
 
-def stale_entry(scope, fd, name, uid, cutoff, activity, path):
+def stale_entry(scope, fd, name, uid, cutoff, activity, path, unit=False):
+    """Inside a unit only file and symlink times count: removing old files
+    (including this pruner's own profile pass) rewrites directory mtimes, while
+    any real write, rename or hardlink leaves a fresh mtime or ctime on a file."""
     if name in VCS:
         raise Refuse("source-or-vcs-marker")
     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -627,7 +629,7 @@ def stale_entry(scope, fd, name, uid, cutoff, activity, path):
         raise Refuse("symlink-special-file-or-nested-mount")
     if info.st_uid != uid:
         raise Refuse("unexpected-owner")
-    if touched(info, cutoff):
+    if (unit or not stat.S_ISDIR(info.st_mode)) and touched(info, cutoff):
         raise Refuse("recent-entry")
     if activity.busy(info, path):
         raise Refuse("active-process-reference")
@@ -652,8 +654,6 @@ def scan_stale_tree(scope, fd, uid, cutoff, activity, path, depth=0):
     if depth > 64:
         raise Refuse("unexpected-tree-depth")
     own = scope.verify(fd, uid)
-    if touched(own, cutoff):
-        raise Refuse("recent-entry")
     if activity.busy(own, path):
         raise Refuse("active-process-reference")
     count, allocated = 0, own.st_blocks * 512
@@ -729,12 +729,12 @@ def require_unlocked_siblings(parent_fd, name):
 def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, path):
     """Remove one top-level stale unit (a directory tree or a single file)."""
     require_unlocked_siblings(parent_fd, name)
-    info = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+    info = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
     if not stat.S_ISDIR(info.st_mode):
         report["eligibleFiles"] += 1
         report["eligibleAllocatedBytes"] += info.st_blocks * 512
         if apply:
-            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
             if identity(current) != identity(info):
                 raise Refuse("artifact-replaced")
             os.unlink(name, dir_fd=parent_fd)
@@ -750,7 +750,7 @@ def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, pa
         report["eligibleFiles"] += count
         report["eligibleAllocatedBytes"] += allocated
         if apply:
-            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
             if identity(current) != identity(info):
                 raise Refuse("artifact-replaced")
             remove_stale_tree(scope, fd, uid, cutoff, activity, path, report)
@@ -911,22 +911,23 @@ def main():
         process_activity(ignored=(os.getpid(),))
         for account in accounts:
             summary["accountsVisited"] += 1
-            for parts in profiles(scope, account, summary["reasons"]):
-                report = process_profile(scope, account, parts, cutoff, args.apply)
-                print(json.dumps({"event": "profile", **report}, sort_keys=True), flush=True)
-                summary["profiles"] += 1
+            # Whole build trees go first, and only once nothing inside changed
+            # for the whole age window; profiles of the trees that remain are
+            # then pruned file by file. Listed up front: units get removed.
+            for parts in list(stale_units(scope, account, summary["reasons"])):
+                report = process_stale_unit(scope, account, parts, cutoff, args.apply)
+                print(json.dumps({"event": "stale-tree", **report}, sort_keys=True), flush=True)
+                summary["staleUnits"] += 1
+                summary["staleUnitsRemoved"] += report["removedUnits"] > 0
                 summary["states"][report["state"]] += 1
                 summary["activityScansSkipped"] += bool(report.get("activityScanSkipped"))
                 for name in ("eligibleFiles", "removedFiles", "removedAllocatedBytes"):
                     summary[name] += report[name]
                 summary["reasons"].update(report["reasons"])
-            # Custom target directories and tool build trees are removed whole,
-            # only once nothing inside has changed for the whole age window.
-            for parts in stale_units(scope, account, summary["reasons"]):
-                report = process_stale_unit(scope, account, parts, cutoff, args.apply)
-                print(json.dumps({"event": "stale-tree", **report}, sort_keys=True), flush=True)
-                summary["staleUnits"] += 1
-                summary["staleUnitsRemoved"] += report["removedUnits"] > 0
+            for parts in profiles(scope, account, summary["reasons"]):
+                report = process_profile(scope, account, parts, cutoff, args.apply)
+                print(json.dumps({"event": "profile", **report}, sort_keys=True), flush=True)
+                summary["profiles"] += 1
                 summary["states"][report["state"]] += 1
                 summary["activityScansSkipped"] += bool(report.get("activityScanSkipped"))
                 for name in ("eligibleFiles", "removedFiles", "removedAllocatedBytes"):

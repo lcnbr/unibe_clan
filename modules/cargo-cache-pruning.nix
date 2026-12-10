@@ -39,7 +39,10 @@ in
       IOWeight = 1;
       CPUQuota = "25%";
       MemoryMax = "512M";
-      TimeoutStartSec = "6h";
+      # A catch-up pass after a backlog deletes millions of files at idle I/O
+      # priority; stay just under the daily timer period instead of cutting it
+      # off. The timer never starts a second run while one is active.
+      TimeoutStartSec = "23h";
       KillMode = "control-group";
       OOMPolicy = "stop";
       NoNewPrivileges = true;

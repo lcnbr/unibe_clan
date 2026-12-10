@@ -529,17 +529,30 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
                         if os.geteuid() != account.uid:
                             raise Refuse("incorrect-worker-uid")
                         with locked_profile(scope, profile_fd, account.uid, apply, report) as locks:
-                            send(channel, {"ready": True})
-                            response = receive(channel)
-                            if not response.get("permit"):
-                                raise Refuse(response.get("reason", "coordinator-refused"))
-                            activity = Activity.decode(response["activity"])
-                            with scope.open_relative(parts, account.uid) as reopened:
-                                if identity(os.fstat(reopened)) != original:
-                                    raise Refuse("profile-replaced")
-                            for name, lock_fd in locks:
-                                validate_lock(scope, profile_fd, name, lock_fd, account.uid)
-                            prune_profile(scope, profile_fd, account.uid, cutoff, activity, apply, report)
+                            # The global /proc scan costs seconds of CPU and most
+                            # profiles hold nothing old enough to prune. Process
+                            # activity only ever adds refusals, so a read-only pass
+                            # without it bounds what the real pass could remove:
+                            # when it finds nothing, skip the scan entirely.
+                            probe = new_report(account, parts, False)
+                            prune_profile(scope, profile_fd, account.uid, cutoff, Activity(), False, probe)
+                            if not probe["eligibleFiles"]:
+                                # The final result message below answers the
+                                # coordinator without ever requesting a scan.
+                                report["reasons"].update(probe["reasons"])
+                                report["activityScanSkipped"] = True
+                            else:
+                                send(channel, {"ready": True})
+                                response = receive(channel)
+                                if not response.get("permit"):
+                                    raise Refuse(response.get("reason", "coordinator-refused"))
+                                activity = Activity.decode(response["activity"])
+                                with scope.open_relative(parts, account.uid) as reopened:
+                                    if identity(os.fstat(reopened)) != original:
+                                        raise Refuse("profile-replaced")
+                                for name, lock_fd in locks:
+                                    validate_lock(scope, profile_fd, name, lock_fd, account.uid)
+                                prune_profile(scope, profile_fd, account.uid, cutoff, activity, apply, report)
                             report["state"] = "cleaned" if apply else "eligible"
                     except (Refuse, OSError) as error:
                         report["reasons"][reason(error)] += 1
@@ -641,7 +654,8 @@ def main():
     cutoff = time.time_ns() - args.older_than_hours * 3600 * 10**9
     summary = {"event": "summary", "mode": "apply" if args.apply else "dry-run", "cutoffNs": cutoff,
                "olderThanHours": args.older_than_hours, "accountsConfigured": 0, "accountsVisited": 0,
-               "profiles": 0, "eligibleFiles": 0, "removedFiles": 0, "removedAllocatedBytes": 0,
+               "profiles": 0, "activityScansSkipped": 0, "eligibleFiles": 0, "removedFiles": 0,
+               "removedAllocatedBytes": 0,
                "reasons": Counter(), "states": Counter()}
     scope = None
     exit_status = 0
@@ -659,6 +673,7 @@ def main():
                 print(json.dumps({"event": "profile", **report}, sort_keys=True), flush=True)
                 summary["profiles"] += 1
                 summary["states"][report["state"]] += 1
+                summary["activityScansSkipped"] += bool(report.get("activityScanSkipped"))
                 for name in ("eligibleFiles", "removedFiles", "removedAllocatedBytes"):
                     summary[name] += report[name]
                 summary["reasons"].update(report["reasons"])

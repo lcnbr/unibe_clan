@@ -346,6 +346,33 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(report["removedFiles"], 0)
         self.assertEqual(report["reasons"]["process-inspection-unavailable"], 1)
 
+    def test_nothing_eligible_skips_process_scan(self):
+        young = self.artifact()
+        os.utime(young, ns=(self.cutoff + 1, self.cutoff + 1))
+        def must_not_scan(**kwargs):
+            raise AssertionError("process scan requested for a profile with nothing eligible")
+        report = prune.process_profile(self.scope, self.account, self.parts, self.cutoff,
+                                       True, activity_reader=must_not_scan)
+        self.assertTrue(young.exists())
+        self.assertEqual(report["state"], "cleaned")
+        self.assertTrue(report["activityScanSkipped"])
+        self.assertEqual(report["reasons"]["recent-entry"], 1)
+        self.assertEqual(report["reasons"]["worker-failed"], 0)
+
+    def test_eligible_profile_still_scans_and_honours_activity(self):
+        artifact = self.artifact()
+        calls = []
+        def busy(**kwargs):
+            calls.append(kwargs)
+            return prune.Activity({prune.identity(artifact.stat())})
+        report = prune.process_profile(self.scope, self.account, self.parts, self.cutoff,
+                                       True, activity_reader=busy)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(artifact.exists())
+        self.assertEqual(report["removedFiles"], 0)
+        self.assertNotIn("activityScanSkipped", report)
+        self.assertEqual(report["reasons"]["active-process-reference"], 1)
+
     def test_abnormal_worker_exit_is_reported_partial_unknown(self):
         artifact = self.artifact()
         with mock.patch.object(prune, "prune_profile", side_effect=lambda *args, **kwargs: os._exit(9)):

@@ -587,6 +587,249 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
     return report
 
 
+def stale_units(scope, account, reasons):
+    """Entries outside Cargo's <2hex>/<14hex> layout: custom target directories
+    and tool build trees such as cargo-dyndrv's <2hex>/hybrid-<hash>."""
+    try:
+        with scope.open_relative((account.name,), account.uid) as user_fd:
+            for prefix in entries(user_fd):
+                if not re.fullmatch(r"[0-9a-f]{2}", prefix.name):
+                    yield (account.name, prefix.name)
+                    continue
+                if not prefix.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    with scope.open_relative((account.name, prefix.name), account.uid) as prefix_fd:
+                        for suffix in entries(prefix_fd):
+                            if not re.fullmatch(r"[0-9a-f]{14}", suffix.name):
+                                yield (account.name, prefix.name, suffix.name)
+                except (OSError, Refuse):
+                    reasons["unsafe-workspace-hash"] += 1
+    except FileNotFoundError:
+        pass
+    except (OSError, Refuse):
+        reasons["unsafe-account-directory"] += 1
+
+
+def touched(info, cutoff):
+    # The dataset is mounted noatime, so reads and executions leave no trace:
+    # only content (mtime) or inode (ctime: rename, chmod, link) changes count.
+    return info.st_mtime_ns > cutoff or info.st_ctime_ns > cutoff
+
+
+def stale_entry(scope, fd, name, uid, cutoff, activity, path):
+    if name in VCS:
+        raise Refuse("source-or-vcs-marker")
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise Refuse("special-file")
+    if info.st_dev != scope.device:
+        raise Refuse("symlink-special-file-or-nested-mount")
+    if info.st_uid != uid:
+        raise Refuse("unexpected-owner")
+    if touched(info, cutoff):
+        raise Refuse("recent-entry")
+    if activity.busy(info, path):
+        raise Refuse("active-process-reference")
+    if name in LOCK_NAMES and stat.S_ISREG(info.st_mode):
+        # A Cargo build in progress holds its profile lock even while idle.
+        lock = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            if identity(os.fstat(lock)) != identity(info):
+                raise Refuse("artifact-replaced")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Refuse("active-cargo-lock") from error
+        finally:
+            os.close(lock)
+    return info
+
+
+def scan_stale_tree(scope, fd, uid, cutoff, activity, path, depth=0):
+    """Whole-tree validation before anything is removed: every entry must be
+    untouched since the cutoff, owned, on the cache dataset, and unreferenced."""
+    if depth > 64:
+        raise Refuse("unexpected-tree-depth")
+    own = scope.verify(fd, uid)
+    if touched(own, cutoff):
+        raise Refuse("recent-entry")
+    if activity.busy(own, path):
+        raise Refuse("active-process-reference")
+    count, allocated = 0, own.st_blocks * 512
+    for entry in entries(fd):
+        child_path = path + "/" + entry.name
+        info = stale_entry(scope, fd, entry.name, uid, cutoff, activity, child_path)
+        if stat.S_ISDIR(info.st_mode):
+            child = scope.open_child(fd, entry.name, uid)
+            try:
+                if identity(os.fstat(child)) != identity(info):
+                    raise Refuse("artifact-replaced")
+                files, size = scan_stale_tree(scope, child, uid, cutoff, activity, child_path, depth + 1)
+            finally:
+                os.close(child)
+            count += files
+            allocated += size
+        else:
+            count += 1
+            allocated += info.st_blocks * 512
+    return count, allocated
+
+
+def remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, depth=0):
+    if depth > 64:
+        raise Refuse("unexpected-tree-depth")
+    for entry in list(entries(fd)):
+        child_path = path + "/" + entry.name
+        # Revalidate each name immediately before its descriptor-relative removal.
+        info = stale_entry(scope, fd, entry.name, uid, cutoff, activity, child_path)
+        if stat.S_ISDIR(info.st_mode):
+            child = scope.open_child(fd, entry.name, uid)
+            try:
+                if identity(os.fstat(child)) != identity(info):
+                    raise Refuse("artifact-replaced")
+                remove_stale_tree(scope, child, uid, cutoff, activity, child_path, report, depth + 1)
+            finally:
+                os.close(child)
+            os.rmdir(entry.name, dir_fd=fd)
+        else:
+            os.unlink(entry.name, dir_fd=fd)
+            report["removedFiles"] += 1
+            report["removedAllocatedBytes"] += info.st_blocks * 512
+
+
+SIBLING_LOCK_SUFFIXES = (".dyndrv.lock", ".lock")
+
+
+def require_unlocked_siblings(parent_fd, name):
+    """Tools such as cargo-dyndrv guard <name> with a sibling <name>.dyndrv.lock
+    that a waiting process may hold without touching the tree itself."""
+    for suffix in SIBLING_LOCK_SUFFIXES:
+        if name.endswith(suffix):
+            continue
+        try:
+            lock = os.open(name + suffix, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent_fd)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise Refuse("symlink-special-file-or-nested-mount") from error
+            raise
+        try:
+            if not stat.S_ISREG(os.fstat(lock).st_mode):
+                raise Refuse("special-file")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Refuse("active-sibling-lock") from error
+        finally:
+            os.close(lock)
+
+
+def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, path):
+    """Remove one top-level stale unit (a directory tree or a single file)."""
+    require_unlocked_siblings(parent_fd, name)
+    info = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+    if not stat.S_ISDIR(info.st_mode):
+        report["eligibleFiles"] += 1
+        report["eligibleAllocatedBytes"] += info.st_blocks * 512
+        if apply:
+            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+            if identity(current) != identity(info):
+                raise Refuse("artifact-replaced")
+            os.unlink(name, dir_fd=parent_fd)
+            report["removedFiles"] += 1
+            report["removedAllocatedBytes"] += info.st_blocks * 512
+            report["removedUnits"] += 1
+        return
+    fd = scope.open_child(parent_fd, name, uid)
+    try:
+        if identity(os.fstat(fd)) != identity(info):
+            raise Refuse("artifact-replaced")
+        count, allocated = scan_stale_tree(scope, fd, uid, cutoff, activity, path)
+        report["eligibleFiles"] += count
+        report["eligibleAllocatedBytes"] += allocated
+        if apply:
+            current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path)
+            if identity(current) != identity(info):
+                raise Refuse("artifact-replaced")
+            remove_stale_tree(scope, fd, uid, cutoff, activity, path, report)
+            os.rmdir(name, dir_fd=parent_fd)
+            report["removedUnits"] += 1
+    finally:
+        os.close(fd)
+
+
+def process_stale_unit(scope, account, parts, cutoff, apply, activity_reader=process_activity):
+    """Owner-dropped worker for one stale unit, mirroring process_profile's
+    protocol: a read-only probe first, and a /proc scan only when the whole unit
+    qualifies, so trees with recent activity cost no process inspection."""
+    report = new_report(account, parts, apply)
+    report["kind"] = "stale-tree"
+    parent_parts, name = parts[:-1], parts[-1]
+    path = scope.root + "/" + "/".join(parts)
+    with scope.open_relative(parent_parts, account.uid) as parent_fd:
+        parent_socket, child_socket = socket.socketpair()
+        child = os.fork()
+        if child == 0:
+            parent_socket.close()
+            try:
+                with child_socket.makefile("rw", encoding="utf-8") as channel:
+                    try:
+                        if os.geteuid() == 0:
+                            os.setgroups([])
+                            os.setgid(account.gid)
+                            os.setuid(account.uid)
+                        elif (os.geteuid(), os.getegid()) != (account.uid, account.gid):
+                            raise Refuse("cannot-drop-to-cache-owner")
+                        if os.geteuid() != account.uid:
+                            raise Refuse("incorrect-worker-uid")
+                        # A refusal from the probe (usually recent-entry) ends
+                        # here without ever asking the coordinator for a scan.
+                        report["activityScanSkipped"] = True
+                        probe = new_report(account, parts, False)
+                        prune_stale(scope, parent_fd, name, account.uid, cutoff, Activity(), False, probe, path)
+                        report["activityScanSkipped"] = False
+                        send(channel, {"ready": True})
+                        response = receive(channel)
+                        if not response.get("permit"):
+                            raise Refuse(response.get("reason", "coordinator-refused"))
+                        activity = Activity.decode(response["activity"])
+                        prune_stale(scope, parent_fd, name, account.uid, cutoff, activity, apply, report, path)
+                        report["state"] = "cleaned" if apply else "eligible"
+                    except (Refuse, OSError) as error:
+                        report["reasons"][reason(error)] += 1
+                        if report["removedFiles"]:
+                            report["state"] = "partial"
+                    send(channel, {"result": report})
+                child_socket.close()
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        child_socket.close()
+        try:
+            with parent_socket.makefile("rw", encoding="utf-8") as channel:
+                response = receive(channel)
+                if response.get("ready"):
+                    try:
+                        activity = activity_reader(ignored=(os.getpid(), child), cache_root=scope.root)
+                        send(channel, {"permit": True, "activity": activity.encode()})
+                    except (Refuse, OSError) as error:
+                        send(channel, {"permit": False, "reason": reason(error)})
+                    response = receive(channel)
+                report = response["result"]
+                report["reasons"] = Counter(report["reasons"])
+        except (Refuse, OSError, KeyError, ValueError) as error:
+            report["reasons"][reason(error) if isinstance(error, (Refuse, OSError)) else "invalid-worker-response"] += 1
+        finally:
+            parent_socket.close()
+            _, status = os.waitpid(child, 0)
+            if status:
+                report["reasons"]["worker-failed"] += 1
+                report["state"] = "partial-unknown" if apply else "skipped"
+    return report
+
+
 def load_accounts(path):
     with open(path, encoding="utf-8") as stream:
         raw = json.load(stream)
@@ -654,8 +897,8 @@ def main():
     cutoff = time.time_ns() - args.older_than_hours * 3600 * 10**9
     summary = {"event": "summary", "mode": "apply" if args.apply else "dry-run", "cutoffNs": cutoff,
                "olderThanHours": args.older_than_hours, "accountsConfigured": 0, "accountsVisited": 0,
-               "profiles": 0, "activityScansSkipped": 0, "eligibleFiles": 0, "removedFiles": 0,
-               "removedAllocatedBytes": 0,
+               "profiles": 0, "staleUnits": 0, "staleUnitsRemoved": 0, "activityScansSkipped": 0,
+               "eligibleFiles": 0, "removedFiles": 0, "removedAllocatedBytes": 0,
                "reasons": Counter(), "states": Counter()}
     scope = None
     exit_status = 0
@@ -672,6 +915,18 @@ def main():
                 report = process_profile(scope, account, parts, cutoff, args.apply)
                 print(json.dumps({"event": "profile", **report}, sort_keys=True), flush=True)
                 summary["profiles"] += 1
+                summary["states"][report["state"]] += 1
+                summary["activityScansSkipped"] += bool(report.get("activityScanSkipped"))
+                for name in ("eligibleFiles", "removedFiles", "removedAllocatedBytes"):
+                    summary[name] += report[name]
+                summary["reasons"].update(report["reasons"])
+            # Custom target directories and tool build trees are removed whole,
+            # only once nothing inside has changed for the whole age window.
+            for parts in stale_units(scope, account, summary["reasons"]):
+                report = process_stale_unit(scope, account, parts, cutoff, args.apply)
+                print(json.dumps({"event": "stale-tree", **report}, sort_keys=True), flush=True)
+                summary["staleUnits"] += 1
+                summary["staleUnitsRemoved"] += report["removedUnits"] > 0
                 summary["states"][report["state"]] += 1
                 summary["activityScansSkipped"] += bool(report.get("activityScanSkipped"))
                 for name in ("eligibleFiles", "removedFiles", "removedAllocatedBytes"):

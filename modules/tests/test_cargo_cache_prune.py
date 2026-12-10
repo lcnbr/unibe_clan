@@ -373,6 +373,157 @@ class PruneTests(unittest.TestCase):
         self.assertNotIn("activityScanSkipped", report)
         self.assertEqual(report["reasons"]["active-process-reference"], 1)
 
+    def old(self, path):
+        os.utime(path, ns=(self.cutoff - 10**9, self.cutoff - 10**9), follow_symlinks=False)
+        return path
+
+    def stale_tree(self, *parts):
+        root = self.cache.joinpath(self.account.name, *parts)
+        (root / "release" / "deps").mkdir(parents=True)
+        (root / "release" / ".cargo-lock").touch()
+        self.old(root / "release" / ".cargo-lock")
+        artifact = root / "release" / "deps" / "libx-0123456789abcdef.rlib"
+        artifact.write_bytes(b"cache")
+        self.old(artifact)
+        (root / "release" / "tool").write_bytes(b"binary")
+        self.old(root / "release" / "tool")
+        for directory in (root / "release" / "deps", root / "release", root):
+            self.old(directory)
+        return root
+
+    def stale(self, parts, apply=True, activity_reader=None):
+        return prune.process_stale_unit(self.scope, self.account, (self.account.name, *parts), self.cutoff, apply,
+                                        activity_reader=activity_reader or (lambda **kwargs: prune.Activity()))
+
+    def test_stale_units_cover_custom_and_hybrid_but_not_cargo_layout(self):
+        self.stale_tree("custom-target")
+        self.stale_tree("ab", "hybrid-" + "f" * 64)
+        units = list(prune.stale_units(self.scope, self.account, prune.Counter()))
+        self.assertIn((self.account.name, "custom-target"), units)
+        self.assertIn((self.account.name, "ab", "hybrid-" + "f" * 64), units)
+        self.assertNotIn(self.parts[:3], units)
+        self.assertNotIn((self.account.name, "ab"), units)
+
+    def test_untouched_custom_tree_is_removed_whole(self):
+        root = self.stale_tree("custom-target")
+        report = self.stale(("custom-target",))
+        self.assertFalse(root.exists())
+        self.assertEqual(report["state"], "cleaned")
+        self.assertEqual(report["removedUnits"], 1)
+        self.assertEqual(report["removedFiles"], 3)
+        self.assertTrue(self.profile.exists())
+
+    def test_untouched_hybrid_tree_is_removed_and_cargo_profile_kept(self):
+        root = self.stale_tree("ab", "hybrid-" + "f" * 64)
+        sibling = self.artifact()
+        self.stale(("ab", "hybrid-" + "f" * 64))
+        self.assertFalse(root.exists())
+        self.assertTrue(sibling.exists())
+
+    def test_one_recent_file_preserves_whole_tree_without_process_scan(self):
+        root = self.stale_tree("custom-target")
+        recent = root / "release" / "deps" / "libx-0123456789abcdef.rlib"
+        os.utime(recent, ns=(self.cutoff + 1, self.cutoff + 1))
+        def must_not_scan(**kwargs):
+            raise AssertionError("process scan requested for a tree with recent changes")
+        report = self.stale(("custom-target",), activity_reader=must_not_scan)
+        self.assertTrue(recent.exists())
+        self.assertTrue((root / "release" / "tool").exists())
+        self.assertEqual(report["removedFiles"], 0)
+        self.assertTrue(report["activityScanSkipped"])
+        self.assertEqual(report["reasons"]["recent-entry"], 1)
+
+    def test_recent_directory_preserves_tree(self):
+        root = self.stale_tree("custom-target")
+        os.utime(root / "release", ns=(self.cutoff + 1, self.cutoff + 1))
+        self.stale(("custom-target",))
+        self.assertTrue((root / "release" / "tool").exists())
+
+    def test_source_checkout_inside_cache_is_preserved(self):
+        root = self.stale_tree("worktree")
+        (root / ".git").write_text("gitdir: elsewhere")
+        self.old(root / ".git")
+        self.old(root)
+        report = self.stale(("worktree",))
+        self.assertTrue((root / ".git").exists())
+        self.assertEqual(report["reasons"]["source-or-vcs-marker"], 1)
+
+    def test_held_cargo_lock_preserves_tree(self):
+        root = self.stale_tree("custom-target")
+        with open(root / "release" / ".cargo-lock", "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = self.stale(("custom-target",))
+        self.assertTrue((root / "release" / "tool").exists())
+        self.assertEqual(report["reasons"]["active-cargo-lock"], 1)
+
+    def test_held_sibling_dyndrv_lock_preserves_hybrid_tree(self):
+        name = "hybrid-" + "e" * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        lock.touch()
+        self.old(lock)
+        with open(lock, "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = self.stale(("ab", name))
+        self.assertTrue(root.exists())
+        self.assertEqual(report["reasons"]["active-sibling-lock"], 1)
+        report = self.stale(("ab", name))
+        self.assertFalse(root.exists())
+        self.assertTrue(lock.exists())
+
+    def test_running_binary_preserves_tree(self):
+        root = self.stale_tree("custom-target")
+        tool = root / "release" / "tool"
+        busy = lambda **kwargs: prune.Activity({prune.identity(tool.stat())})
+        report = self.stale(("custom-target",), activity_reader=busy)
+        self.assertTrue(tool.exists())
+        self.assertEqual(report["removedFiles"], 0)
+        self.assertEqual(report["reasons"]["active-process-reference"], 1)
+
+    def test_process_cwd_inside_tree_preserves_tree(self):
+        root = self.stale_tree("custom-target")
+        cwd = str(self.cache) + "/" + self.account.name + "/custom-target/release"
+        busy = lambda **kwargs: prune.Activity(set(), {cwd})
+        self.scope.root = str(self.cache)
+        report = self.stale(("custom-target",), activity_reader=busy)
+        self.assertTrue(root.exists())
+        self.assertEqual(report["reasons"]["active-process-reference"], 1)
+
+    def test_symlink_in_tree_removed_without_touching_target(self):
+        root = self.stale_tree("custom-target")
+        outside = self.base / "outside"
+        outside.write_text("keep")
+        (root / "link").symlink_to(outside)
+        self.old(root / "link")
+        self.old(root)
+        self.stale(("custom-target",))
+        self.assertFalse(root.exists())
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_stale_top_level_file_removed(self):
+        stray = self.cache / self.account.name / "emit.rcgu.o"
+        stray.write_bytes(b"object")
+        self.old(stray)
+        report = self.stale(("emit.rcgu.o",))
+        self.assertFalse(stray.exists())
+        self.assertEqual(report["removedUnits"], 1)
+
+    def test_stale_dry_run_removes_nothing(self):
+        root = self.stale_tree("custom-target")
+        before = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
+        report = self.stale(("custom-target",), apply=False)
+        self.assertEqual(report["state"], "eligible")
+        self.assertEqual(report["eligibleFiles"], 3)
+        self.assertEqual(before, sorted(path.relative_to(self.cache) for path in self.cache.rglob("*")))
+
+    def test_stale_process_scan_failure_prevents_removal(self):
+        root = self.stale_tree("custom-target")
+        def unavailable(**kwargs):
+            raise prune.Refuse("process-inspection-unavailable")
+        report = self.stale(("custom-target",), activity_reader=unavailable)
+        self.assertTrue(root.exists())
+        self.assertEqual(report["reasons"]["process-inspection-unavailable"], 1)
+
     def test_abnormal_worker_exit_is_reported_partial_unknown(self):
         artifact = self.artifact()
         with mock.patch.object(prune, "prune_profile", side_effect=lambda *args, **kwargs: os._exit(9)):

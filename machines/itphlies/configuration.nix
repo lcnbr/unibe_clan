@@ -24,6 +24,12 @@ in {
 
   unibe.userListFile = ../../user-lists/itphlies.nix;
 
+  # The shared zroot pool runs near capacity, so reclaim unreferenced store
+  # paths every other day (odd days of the month) instead of weekly. 04:00 UTC
+  # stays clear of the nightly cargo-cache-prune run; generation retention
+  # remains 30 days via the shared nix.gc.options.
+  nix.gc.dates = lib.mkForce "*-*-01/2 04:00:00";
+
   # Previously a hand-written /etc/gitconfig entry.
   programs.git.config = [{safe.directory = ["/common/dev/gammaloop/docs"];}];
 

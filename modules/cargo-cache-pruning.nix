@@ -19,7 +19,7 @@ in
   ];
 
   systemd.services.cargo-cache-prune = {
-    description = "Prune inactive Cargo intermediates older than 48 hours";
+    description = "Prune inactive Cargo intermediates older than 24 hours";
     after = [ "cargo-build-cache.service" ];
     requires = [ "cargo-build-cache.service" ];
     # Do not run as part of every rebuild. The timer owns the schedule;
@@ -28,7 +28,7 @@ in
     stopIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${lib.getExe pkgs.python3} ${./cargo-cache-prune.py} --accounts ${accounts} --older-than-hours 48 --apply --report /var/lib/cargo-cache-prune/last-run.json";
+      ExecStart = "${lib.getExe pkgs.python3} ${./cargo-cache-prune.py} --accounts ${accounts} --older-than-hours 24 --apply --report /var/lib/cargo-cache-prune/last-run.json";
       StateDirectory = "cargo-cache-prune";
       StateDirectoryMode = "0700";
       WorkingDirectory = "/var/lib/cargo-cache-prune";

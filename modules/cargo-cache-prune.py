@@ -24,7 +24,7 @@ import time
 
 CACHE_ROOT = "/common/build-cache"
 DATASET = "zroot/local/common/build-cache"
-MIN_AGE_HOURS = 48
+MIN_AGE_HOURS = 24
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 LOCK_NAMES = (".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock")
 HASHED = re.compile(r"[A-Za-z0-9_.+~-]+-[0-9a-f]{16}")
@@ -891,7 +891,7 @@ def main():
     parser.add_argument("--report", help="optional atomic summary at /var/lib/cargo-cache-prune/last-run.json")
     args = parser.parse_args()
     if args.older_than_hours < MIN_AGE_HOURS:
-        parser.error("the minimum artifact age is 48 hours")
+        parser.error("the minimum artifact age is 24 hours")
     if os.geteuid() != 0:
         parser.error("the coordinator must run as root to inspect every process and drop to each cache owner")
     cutoff = time.time_ns() - args.older_than_hours * 3600 * 10**9

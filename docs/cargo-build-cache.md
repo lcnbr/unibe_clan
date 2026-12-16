@@ -136,10 +136,10 @@ guarantee is implied by the bounded audit.
 `cargo-cache-prune.timer` runs daily at 03:30 **Europe/Zurich**, with up to
 15 minutes of fixed randomized delay. It catches up after downtime. The job
 runs at nice 19 and idle I/O priority, with a quarter-core CPU quota, a 512 MiB
-memory limit and a six-hour timeout. It never overlaps another instance of the
+memory limit and a 23-hour timeout. It never overlaps another instance of the
 same oneshot service, and a rebuild does not itself restart an active prune.
 
-The cutoff is **48 hours since file modification (mtime)**, not last read:
+The cutoff is **24 hours since file modification (mtime)**, not last read:
 the dataset has noatime. Each run considers all configured normal accounts,
 but only the exact `zroot/local/common/build-cache` mount and recognized Cargo
 workspace-hash/profile layouts. It never scans or cleans old project targets,

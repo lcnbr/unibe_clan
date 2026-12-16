@@ -51,9 +51,9 @@ let
         && timer.wantedBy == [ "timers.target" ];
     }
     {
-      name = "48-hour applying command uses explicit account inventory";
+      name = "24-hour applying command uses explicit account inventory";
       assertion =
-        lib.hasInfix "--older-than-hours 48 --apply" settings.ExecStart
+        lib.hasInfix "--older-than-hours 24 --apply" settings.ExecStart
         && lib.hasInfix "--accounts /nix/store/" settings.ExecStart;
     }
     {

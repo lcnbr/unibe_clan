@@ -37,7 +37,7 @@ class PruneTests(unittest.TestCase):
             (self.profile / cache).mkdir()
         (self.profile / ".cargo-build-lock").touch()
         # Future cutoff is solely a synthetic fixture trick: real ctime cannot
-        # be backdated. The production CLI derives a strict now-minus-48h cutoff.
+        # be backdated. The production CLI derives a strict now-minus-24h cutoff.
         self.cutoff = time.time_ns() + 2 * 10**9
         self.scope = prune.Scope(str(self.cache), verify_dataset=False)
 

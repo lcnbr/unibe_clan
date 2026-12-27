@@ -1101,6 +1101,45 @@ let
     }
     {
       assertion =
+        builtins.all (
+          user:
+          let
+            unit = collector user;
+            unitText = cfg.systemd.units."codex-usage-collector-${user}.service".text;
+          in
+          unit.environment.GOMAXPROCS == "2"
+          && unit.environment.TOKIO_WORKER_THREADS == "2"
+          # Thread caps must not throttle or pin the collector fleet.
+          && !(unit.serviceConfig ? CPUQuota)
+          && !(unit.serviceConfig ? AllowedCPUs)
+          && !(unit.serviceConfig ? CPUAffinity)
+          && unit.serviceConfig.Restart == "always"
+          && lib.hasInfix "Environment=\"GOMAXPROCS=2\"" unitText
+          && lib.hasInfix "Environment=\"TOKIO_WORKER_THREADS=2\"" unitText
+          && lib.hasInfix "Environment=\"CODEX_HOME=/home/${user}/.codex\"" unitText
+          && lib.hasInfix "Environment=\"HOME=/home/${user}\"" unitText
+        ) usernames
+        && dashboard.environment.GOMAXPROCS == "4"
+        && dashboard.environment.HOME == "/var/empty"
+        && !(dashboard.environment ? TOKIO_WORKER_THREADS)
+        && lib.hasInfix "Environment=\"GOMAXPROCS=4\"" cfg.systemd.units."codex-usage-dashboard.service".text
+        && builtins.all (
+          user:
+          (storageCollector user).environment.GOMAXPROCS == "2"
+          && (storageCollector user).environment.HOME == "/home/${user}"
+          && (cleanupWorker user).environment.GOMAXPROCS == "2"
+        ) usernames
+        && filesystemQuotaCollector.environment.GOMAXPROCS == "2"
+        && commonStorageCollector.environment.GOMAXPROCS == "2"
+        && publicFunnel.environment.GOMAXPROCS == "2"
+        && noticeCollector.environment.GOMAXPROCS == "2"
+        # Codex receives an allowlisted environment here; the cgroup quota is
+        # what bounds its Tokio pools.
+        && noticeCollector.serviceConfig.CPUQuota == "200%";
+      message = "Go and Codex app-server thread caps must stay on every long-running dashboard worker";
+    }
+    {
+      assertion =
         lib.getVersion cfg.services.codexUsageDashboard.codexPackage
         == cfg.services.codexUsageDashboard.expectedCodexVersion;
       message = "the Codex app-server package is not the compatibility-tested version";

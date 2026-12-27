@@ -330,6 +330,23 @@ let
     ]) storageUsers
   );
 
+  # Bound idle OS threads on many-core hosts. Go sizes GOMAXPROCS from the
+  # host CPU count, and this package's go.mod (go 1.23) keeps Go's
+  # cgroup-aware GOMAXPROCS disabled, so CPUQuota does not bound it: an idle
+  # collector otherwise accumulates over 100 threads on a 384-CPU host.
+  # These Go workers are I/O-bound; the hub serves concurrent HTTP and SSE
+  # clients and gets more headroom.
+  goWorkerEnvironment.GOMAXPROCS = "2";
+  goHubEnvironment.GOMAXPROCS = "4";
+  # The collector's `codex app-server --stdio` child inherits the collector
+  # environment. Tokio otherwise starts one worker per host CPU (about 390
+  # threads on a 384-CPU host); this caps it without throttling CPU time.
+  codexAppServerEnvironment.TOKIO_WORKER_THREADS = "2";
+  # The reset notice worker launches Codex with an explicit allowlisted
+  # environment, so bound its Tokio pools through the cgroup instead: Rust's
+  # available_parallelism (and so Tokio's default pool) follows cpu.max.
+  codexCgroupCPUQuota = "200%";
+
   commonHardening = {
     CapabilityBoundingSet = "";
     DevicePolicy = "closed";
@@ -368,7 +385,9 @@ let
       environment = {
         HOME = userHome user;
         CODEX_HOME = codexHome user;
-      };
+      }
+      // goWorkerEnvironment
+      // codexAppServerEnvironment;
 
       serviceConfig = commonHardening // {
         Type = "simple";
@@ -407,7 +426,10 @@ let
       ];
       requires = [ "codex-usage-dashboard.service" ];
       partOf = [ "codex-usage-dashboard.service" ];
-      environment.HOME = userHome user;
+      environment = {
+        HOME = userHome user;
+      }
+      // goWorkerEnvironment;
       serviceConfig = commonHardening // {
         Type = "oneshot";
         ExecStart = storageCollectorCommand user;
@@ -480,6 +502,7 @@ let
     user:
     nameValuePair "codex-safe-cleanup-${user}@" {
       description = "Safe locked uv cache pruning as ${user}";
+      environment = goWorkerEnvironment;
       serviceConfig = commonHardening // {
         Type = "simple";
         User = user;
@@ -1015,7 +1038,8 @@ in
 
           environment = {
             HOME = "/var/empty";
-          };
+          }
+          // goHubEnvironment;
 
           serviceConfig = commonHardening // {
             Type = "simple";
@@ -1059,6 +1083,7 @@ in
           after = [ "codex-usage-dashboard.service" ] ++ cfg.homePreparationRequires;
           requires = [ "codex-usage-dashboard.service" ];
           partOf = [ "codex-usage-dashboard.service" ];
+          environment = goWorkerEnvironment;
           serviceConfig = commonHardening // {
             Type = "oneshot";
             ExecStart = filesystemQuotaCollectorCommand;
@@ -1098,6 +1123,7 @@ in
           after = [ "codex-usage-dashboard.service" ];
           requires = [ "codex-usage-dashboard.service" ];
           partOf = [ "codex-usage-dashboard.service" ];
+          environment = goWorkerEnvironment;
           serviceConfig = commonHardening // {
             Type = "oneshot";
             User = serviceUser;
@@ -1190,7 +1216,8 @@ in
         environment = {
           HOME = noticeUserHome;
           CODEX_HOME = noticeCodexHome;
-        };
+        }
+        // goWorkerEnvironment;
         serviceConfig = commonHardening // {
           Type = "oneshot";
           User = cfg.notices.user;
@@ -1242,6 +1269,7 @@ in
             "AF_INET"
             "AF_INET6"
           ];
+          CPUQuota = codexCgroupCPUQuota;
           # Up to twelve sequential 90-second analyses plus feed/context fetches.
           TimeoutStartSec = "30min";
           TimeoutStopSec = "10s";

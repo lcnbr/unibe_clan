@@ -335,6 +335,11 @@ in {
       ];
       partOf = ["tailscaled.service"];
 
+      # The foreground `tailscale funnel` CLI only holds a control connection
+      # to tailscaled. Without a cap, Go sizes its scheduler to the host CPU
+      # count and keeps over 100 idle OS threads on a 384-CPU host.
+      environment.GOMAXPROCS = "2";
+
       serviceConfig = {
         Type = "simple";
         ExecCondition = funnelPreflight;

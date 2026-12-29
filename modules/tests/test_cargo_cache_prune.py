@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from unittest import mock
 
 
@@ -552,6 +553,414 @@ class PruneTests(unittest.TestCase):
         report = self.stale(("custom-target",), activity_reader=unavailable)
         self.assertTrue(root.exists())
         self.assertEqual(report["reasons"]["process-inspection-unavailable"], 1)
+
+    # Hardlinked stale trees. These fixtures use a REAL cutoff between fixture
+    # creation and the run (not setUp's future cutoff), so every unlink the
+    # pruner performs genuinely moves the shared inode's ctime past the cutoff.
+
+    def hardlinked_tree(self, name="custom-target"):
+        """Cargo-like links: build script in its own dir, deps/ output linked
+        to a top-level artifact in another directory, and a 3-way link."""
+        root = self.cache / self.account.name / name
+        build = root / "release" / "build" / "native-0123456789abcdef"
+        deps = root / "release" / "deps"
+        build.mkdir(parents=True)
+        deps.mkdir()
+        script = build / "build-script-build"
+        script.write_bytes(b"script")
+        os.link(script, build / "build_script_build-0123456789abcdef")
+        output = deps / "tool-0123456789abcdef"
+        output.write_bytes(b"binary")
+        os.link(output, root / "release" / "tool")
+        triple = deps / "libx-0123456789abcdef.rlib"
+        triple.write_bytes(b"rlib")
+        os.link(triple, deps / "libx-fedcba9876543210.rlib")
+        os.link(triple, root / "release" / "libx.rlib")
+        (root / "release" / ".cargo-lock").touch()
+        return root
+
+    def backdate_and_set_real_cutoff(self, *roots):
+        """Old mtimes everywhere; then a cutoff after every fixture ctime and a
+        wait until (coarse) kernel clocks are past it."""
+        old = time.time_ns() - 3600 * 10**9
+        paths = []
+        for root in roots:
+            paths.extend(sorted(Path(root).rglob("*"), reverse=True))
+            paths.append(Path(root))
+        for path in paths:
+            os.utime(path, ns=(old, old), follow_symlinks=False)
+        self.cutoff = time.time_ns()
+        for path in paths:
+            self.assertLessEqual(path.lstat().st_ctime_ns, self.cutoff)
+        while time.time_ns() < self.cutoff + 50 * 10**6:
+            time.sleep(0.01)
+
+    def wait_for_ctime_tick(self, after_ns):
+        """Bounded wait until the filesystem's own (coarse, e.g. ZFS
+        current_time()) ctime clock stamps a scratch inode past `after_ns`."""
+        scratch = self.base / "ctime-tick"
+        scratch.touch()
+        deadline = time.monotonic() + 5
+        while scratch.stat().st_ctime_ns <= after_ns:
+            self.assertLess(time.monotonic(), deadline, "filesystem ctime clock did not advance")
+            time.sleep(0.001)
+            os.utime(scratch)
+
+    def run_with_external_action(self, links, action, parts=("custom-target",)):
+        """Run the stale unit; right after the pruner's first unlink of one of
+        `links` completes, wait for the next filesystem ctime tick and then
+        perform `action` on a surviving name (in the forked worker), i.e.
+        between two of its own unlinks of the same inode. These are cross-tick
+        tests: a same-tick, same-length, mtime-restoring change is documented
+        as indistinguishable by stat() (see unlink_tracked)."""
+        real = prune.unlink_tracked
+        target = prune.identity(links[0].lstat())
+        done = []
+        def unlink_tracked(fd, name, info, *args):
+            real(fd, name, info, *args)
+            if not done and prune.identity(info) == target:
+                done.append(True)
+                survivor = next(path for path in links if os.path.lexists(path))
+                post_unlink_ctime = os.lstat(survivor).st_ctime_ns
+                self.wait_for_ctime_tick(post_unlink_ctime)
+                action(survivor)
+                # The action itself must be visible through ctime (or other
+                # stat fields); otherwise this test would prove nothing.
+                self.assertGreater(os.lstat(survivor).st_ctime_ns, post_unlink_ctime)
+        with mock.patch.object(prune, "unlink_tracked", side_effect=unlink_tracked):
+            return self.stale(parts)
+
+    def sorted_entries(self):
+        """Deterministic name order, so a test knows which entry goes first."""
+        real = prune.entries
+        return mock.patch.object(prune, "entries", side_effect=lambda fd: sorted(real(fd), key=lambda entry: entry.name))
+
+    def unit_with_external_link_first(self, name="custom-target"):
+        """`0-external` (sorted first) shares its inode only with a link outside
+        the unit; siblings that must survive an abort come after it."""
+        root = self.cache / self.account.name / name
+        (root / "2-dir").mkdir(parents=True)
+        first = root / "0-external"
+        first.write_bytes(b"cached")
+        outside = self.base / (name + "-outside")
+        os.link(first, outside)
+        siblings = [root / "1-sibling", root / "2-dir" / "a", root / "2-dir" / "b"]
+        for sibling in siblings:
+            sibling.write_bytes(b"sibling")
+        os.link(siblings[1], root / "3-pair")
+        siblings.append(root / "3-pair")
+        self.backdate_and_set_real_cutoff(root)
+        return root, first, outside, siblings
+
+    def assert_cleaned(self, report, files):
+        self.assertEqual(report["state"], "cleaned")
+        self.assertEqual(report["removedUnits"], 1)
+        self.assertEqual(report["removedFiles"], files)
+        self.assertEqual(dict(report["reasons"]), {})
+
+    def assert_refused_partial(self, report):
+        self.assertEqual(report["state"], "partial")
+        self.assertEqual(report["removedUnits"], 0)
+        self.assertEqual(report["reasons"]["recent-entry"], 1)
+
+    def test_hardlinks_within_and_across_dirs_removed_whole_with_real_cutoff(self):
+        root = self.hardlinked_tree()
+        self.backdate_and_set_real_cutoff(root)
+        report = self.stale(("custom-target",))
+        self.assertFalse(root.exists())
+        self.assert_cleaned(report, 8)
+
+    def test_hardlinks_removed_whole_with_full_worker_and_activity_scan(self):
+        root = self.hardlinked_tree()
+        self.backdate_and_set_real_cutoff(root)
+        calls = []
+        def scan(**kwargs):
+            calls.append(kwargs)
+            return prune.Activity()
+        report = self.stale(("custom-target",), activity_reader=scan)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(report["activityScanSkipped"])
+        self.assertFalse(root.exists())
+        self.assert_cleaned(report, 8)
+
+    def test_hardlinked_symlink_removed_whole_without_touching_target(self):
+        root = self.cache / self.account.name / "custom-target"
+        (root / "a").mkdir(parents=True)
+        (root / "b").mkdir()
+        outside = self.base / "outside"
+        outside.write_text("keep")
+        (root / "a" / "link").symlink_to(outside)
+        os.link(root / "a" / "link", root / "b" / "link", follow_symlinks=False)
+        self.backdate_and_set_real_cutoff(root)
+        report = self.stale(("custom-target",))
+        self.assertFalse(root.exists())
+        self.assertEqual(outside.read_text(), "keep")
+        self.assert_cleaned(report, 2)
+
+    def test_external_hardlink_outside_cache_survives(self):
+        root = self.hardlinked_tree()
+        outside = self.base / "project-target-tool"
+        os.link(root / "release" / "tool", outside)
+        self.backdate_and_set_real_cutoff(root)
+        before = outside.stat()
+        report = self.stale(("custom-target",))
+        self.assertFalse(root.exists())
+        self.assert_cleaned(report, 8)
+        after = outside.stat()
+        self.assertEqual(outside.read_bytes(), b"binary")
+        self.assertEqual(prune.identity(after), prune.identity(before))
+        self.assertEqual((after.st_mtime_ns, after.st_size, after.st_nlink), (before.st_mtime_ns, before.st_size, 1))
+
+    def test_external_change_between_own_unlinks_is_refused(self):
+        def write_backdated(path):
+            # Same size and mtime: only the pinned ctime can reveal this.
+            stat_before = os.stat(path)
+            with open(path, "r+b") as stream:
+                stream.write(b"X")
+            os.utime(path, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+        # Cross-tick ctime detection: the action runs only once the filesystem
+        # clock has moved past the post-unlink ctime (run_with_external_action).
+        actions = {
+            "chmod": lambda path: os.chmod(path, os.stat(path).st_mode & 0o7777 ^ 0o040),
+            "cross-tick-same-mode-chmod": lambda path: os.chmod(path, os.stat(path).st_mode),
+            "write": lambda path: Path(path).write_bytes(b"new contents"),
+            "cross-tick-backdated-write": write_backdated,
+            "new-link": lambda path: os.link(path, self.base / "new-external-link"),
+        }
+        for label, action in actions.items():
+            with self.subTest(action=label):
+                root = self.cache / self.account.name / label
+                (root / "a").mkdir(parents=True)
+                (root / "b").mkdir()
+                links = [root / "a" / "x", root / "b" / "x", root / "b" / "y"]
+                links[0].write_bytes(b"cached")
+                for other in links[1:]:
+                    os.link(links[0], other)
+                self.backdate_and_set_real_cutoff(root)
+                report = self.run_with_external_action(links, action, (label,))
+                self.assert_refused_partial(report)
+                self.assertTrue(root.exists())
+                self.assertEqual(sum(os.path.lexists(path) for path in links), 2)
+
+    def test_external_unlink_between_own_unlinks_is_refused(self):
+        root = self.cache / self.account.name / "custom-target"
+        (root / "a").mkdir(parents=True)
+        links = [root / "a" / "x", root / "y"]
+        links[0].write_bytes(b"cached")
+        os.link(links[0], links[1])
+        outside = self.base / "outside-link"
+        os.link(links[0], outside)
+        self.backdate_and_set_real_cutoff(root)
+        report = self.run_with_external_action(links, lambda path: outside.unlink())
+        self.assert_refused_partial(report)
+        self.assertEqual(sum(os.path.lexists(path) for path in links), 1)
+
+    def test_recent_ctime_without_own_unlink_still_refused_by_scan(self):
+        changes = {
+            "new-link": lambda path: os.link(path, self.base / "late-link"),
+            "chmod": lambda path: os.chmod(path, 0o600),
+            "external-unlink": lambda path: (self.base / "early-link").unlink(),
+        }
+        for label, change in changes.items():
+            with self.subTest(change=label):
+                root = self.hardlinked_tree(label)
+                tool = root / "release" / "tool"
+                os.link(tool, self.base / "early-link")
+                self.backdate_and_set_real_cutoff(root)
+                change(tool)
+                self.assertGreater(tool.stat().st_ctime_ns, self.cutoff)
+                def must_not_scan(**kwargs):
+                    raise AssertionError("process scan requested for a tree with a recent ctime")
+                before = sorted(path.relative_to(root) for path in root.rglob("*"))
+                report = self.stale((label,), activity_reader=must_not_scan)
+                self.assertEqual(report["state"], "skipped")
+                self.assertEqual(report["removedFiles"], 0)
+                self.assertTrue(report["activityScanSkipped"])
+                self.assertEqual(report["reasons"]["recent-entry"], 1)
+                self.assertEqual(before, sorted(path.relative_to(root) for path in root.rglob("*")))
+                for path in (self.base / "early-link", self.base / "late-link"):
+                    if path.exists():
+                        path.unlink()
+
+    def test_own_unlink_record_is_not_shared_across_stale_units(self):
+        first = self.cache / self.account.name / "first-target"
+        second = self.cache / self.account.name / "second-target"
+        first.mkdir()
+        second.mkdir()
+        (first / "shared").write_bytes(b"shared")
+        os.link(first / "shared", second / "shared")
+        self.backdate_and_set_real_cutoff(first, second)
+        self.assert_cleaned(self.stale(("first-target",)), 1)
+        report = self.stale(("second-target",))
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual(report["reasons"]["recent-entry"], 1)
+        self.assertTrue((second / "shared").exists())
+
+    def test_stale_entry_exemption_requires_exact_recorded_state(self):
+        root = self.cache / self.account.name / "custom-target"
+        root.mkdir()
+        (root / "x").write_bytes(b"cached")
+        os.link(root / "x", root / "y")
+        self.backdate_and_set_real_cutoff(root)
+        info = os.stat(root / "x")
+        with self.scope.open_relative((self.account.name, "custom-target"), self.account.uid) as fd:
+            unlinked = {}
+            report = self.report()
+            in_tree = Counter({prune.identity(info): 2})
+            prune.unlink_tracked(fd, "x", info, report, in_tree, unlinked)
+            remaining = os.stat(root / "y")
+            self.assertGreater(remaining.st_ctime_ns, self.cutoff)
+            self.assertEqual(unlinked, {prune.identity(info): prune.link_state(remaining)})
+            self.assertEqual(in_tree, {prune.identity(info): 1})
+            check = lambda record, **kwargs: prune.stale_entry(
+                self.scope, fd, "y", self.account.uid, self.cutoff, prune.Activity(), str(root / "y"),
+                unlinked=record, **kwargs)
+            self.assertEqual(prune.identity(check(unlinked)), prune.identity(info))
+            state = prune.link_state(remaining)
+            wrong_nlink = state[:5] + (state[5] + 1, state[6])
+            wrong_ctime = state[:6] + (state[6] - 1,)
+            wrong_mode = (state[0] ^ 0o040,) + state[1:]
+            for record in (None, {}, *({prune.identity(info): bad} for bad in (wrong_nlink, wrong_ctime, wrong_mode))):
+                with self.assertRaisesRegex(prune.Refuse, "recent-entry"):
+                    check(record)
+            # A stale unit itself never gets the exemption.
+            with self.assertRaisesRegex(prune.Refuse, "recent-entry"):
+                check(unlinked, unit=True)
+            # An activity reference still refuses an exempted inode.
+            with self.assertRaisesRegex(prune.Refuse, "active-process-reference"):
+                prune.stale_entry(self.scope, fd, "y", self.account.uid, self.cutoff,
+                                  prune.Activity({prune.identity(info)}), str(root / "y"), unlinked=unlinked)
+            prune.unlink_tracked(fd, "y", remaining, report, in_tree, unlinked)
+            self.assertEqual(unlinked, {})
+            self.assertEqual(in_tree, {})
+            self.assertEqual(report["removedFiles"], 2)
+
+    def test_external_change_after_unlink_of_external_only_link_aborts_at_once(self):
+        # The surviving name is outside the unit, so no later stale_entry()
+        # would ever see it: unlink_tracked itself must stop the removal.
+        def append(path):
+            with open(path, "ab") as stream:
+                stream.write(b"!")
+        changes = {
+            "size": append,
+            "mode": lambda path: os.chmod(path, os.stat(path).st_mode & 0o7777 ^ 0o040),
+        }
+        for label, change in changes.items():
+            with self.subTest(change=label):
+                root, first, outside, siblings = self.unit_with_external_link_first(label)
+                real_unlink = os.unlink
+                def unlink(name, *args, **kwargs):
+                    real_unlink(name, *args, **kwargs)
+                    if name == first.name:
+                        # Between os.unlink() and the post-unlink fstat(pinned).
+                        change(outside)
+                with self.sorted_entries(), mock.patch.object(prune.os, "unlink", side_effect=unlink):
+                    report = self.stale((label,))
+                self.assertEqual(report["state"], "partial")
+                self.assertEqual(report["removedFiles"], 1)
+                self.assertEqual(report["removedUnits"], 0)
+                self.assertEqual(dict(report["reasons"]), {"recent-entry": 1})
+                self.assertFalse(first.exists())
+                self.assertTrue(all(path.exists() for path in siblings))
+                self.assertTrue(outside.read_bytes().startswith(b"cached"))
+
+    def test_error_after_unlink_still_counts_removal_as_partial(self):
+        root, first, outside, siblings = self.unit_with_external_link_first()
+        real_unlink, real_fstat = os.unlink, os.fstat
+        armed = []
+        def unlink(name, *args, **kwargs):
+            real_unlink(name, *args, **kwargs)
+            if name == first.name:
+                armed.append(True)
+        def fstat(fd):
+            if armed:
+                armed.clear()
+                raise OSError(errno.EIO, "injected post-unlink fstat failure")
+            return real_fstat(fd)
+        with self.sorted_entries(), mock.patch.object(prune.os, "unlink", side_effect=unlink), \
+                mock.patch.object(prune.os, "fstat", side_effect=fstat):
+            report = self.stale(("custom-target",))
+        self.assertEqual(report["state"], "partial")
+        self.assertEqual(report["removedFiles"], 1)
+        self.assertEqual(dict(report["reasons"]), {"filesystem-error-5": 1})
+        self.assertFalse(first.exists())
+        self.assertTrue(all(path.exists() for path in siblings))
+        self.assertEqual(outside.read_bytes(), b"cached")
+
+    def test_only_inodes_linked_twice_inside_the_unit_are_tracked(self):
+        root, first, outside, siblings = self.unit_with_external_link_first()
+        with self.scope.open_relative((self.account.name, "custom-target"), self.account.uid) as fd:
+            multi_links = Counter()
+            count, _ = prune.scan_stale_tree(self.scope, fd, self.account.uid, self.cutoff,
+                                             prune.Activity(), str(root), multi_links)
+            self.assertEqual(count, 5)
+            external, pair = prune.identity(first.lstat()), prune.identity(siblings[1].lstat())
+            self.assertEqual(multi_links, {external: 1, pair: 2})
+            # Without a counter, scan_stale_tree keeps its old behaviour.
+            self.assertEqual(prune.scan_stale_tree(self.scope, fd, self.account.uid, self.cutoff,
+                                                   prune.Activity(), str(root))[0], 5)
+            in_tree = Counter({key: names for key, names in multi_links.items() if names > 1})
+            report, unlinked = self.report(), {}
+            prune.unlink_tracked(fd, first.name, first.lstat(), report, in_tree, unlinked)
+            self.assertEqual(unlinked, {})
+            self.assertEqual(in_tree, {pair: 2})
+            self.assertEqual(outside.stat().st_nlink, 1)
+            self.assertEqual(outside.read_bytes(), b"cached")
+            prune.unlink_tracked(fd, "3-pair", siblings[3].lstat(), report, in_tree, unlinked)
+            self.assertEqual(set(unlinked), {pair})
+            self.assertEqual(in_tree, {pair: 1})
+            self.assertEqual(report["removedFiles"], 2)
+
+    def test_prune_stale_records_only_in_unit_hardlinks(self):
+        root, first, outside, siblings = self.unit_with_external_link_first()
+        external, pair = prune.identity(first.lstat()), prune.identity(siblings[1].lstat())
+        real_remove, real_unlink = prune.remove_stale_tree, prune.unlink_tracked
+        top_level, records = [], {}
+        def remove_stale_tree(*args, **kwargs):
+            if not top_level:
+                top_level.append(dict(args[7]))
+            return real_remove(*args, **kwargs)
+        def unlink_tracked(fd, name, info, report, in_tree, unlinked):
+            real_unlink(fd, name, info, report, in_tree, unlinked)
+            records[name] = (dict(in_tree), dict(unlinked))
+        report = self.report()
+        with mock.patch.object(prune, "remove_stale_tree", side_effect=remove_stale_tree), \
+                mock.patch.object(prune, "unlink_tracked", side_effect=unlink_tracked), \
+                self.scope.open_relative((self.account.name,), self.account.uid) as parent:
+            prune.prune_stale(self.scope, parent, "custom-target", self.account.uid, self.cutoff,
+                              prune.Activity(), True, report, str(root))
+        self.assertEqual(top_level, [{pair: 2}])
+        self.assertNotIn(external, records[first.name][1])
+        self.assertNotIn(external, records[first.name][0])
+        self.assertTrue(all(set(unlinked) <= {pair} for _, unlinked in records.values()))
+        self.assertEqual(records[list(records)[-1]], ({}, {}))
+        self.assertFalse(root.exists())
+        self.assertEqual((report["removedFiles"], report["removedUnits"]), (5, 1))
+        self.assertEqual(outside.read_bytes(), b"cached")
+        self.assertEqual(outside.stat().st_nlink, 1)
+
+    def test_too_many_hardlinked_inodes_fail_closed_before_any_removal(self):
+        def build(name):
+            root = self.cache / self.account.name / name
+            root.mkdir()
+            for index in range(3):
+                (root / f"x{index}").write_bytes(b"cached")
+                os.link(root / f"x{index}", root / f"y{index}")
+            self.backdate_and_set_real_cutoff(root)
+            return root
+        root = build("over-cap")
+        before = sorted(path.name for path in root.iterdir())
+        with mock.patch.object(prune, "MAX_TRACKED_HARDLINKS", 2):
+            report = self.stale(("over-cap",))
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual(report["removedFiles"], 0)
+        self.assertTrue(report["activityScanSkipped"])
+        self.assertEqual(dict(report["reasons"]), {"too-many-hardlinks": 1})
+        self.assertEqual(before, sorted(path.name for path in root.iterdir()))
+        root = build("at-cap")
+        with mock.patch.object(prune, "MAX_TRACKED_HARDLINKS", 3):
+            self.assert_cleaned(self.stale(("at-cap",)), 6)
+        self.assertFalse(root.exists())
 
     def test_abnormal_worker_exit_is_reported_partial_unknown(self):
         artifact = self.artifact()

@@ -616,10 +616,37 @@ def touched(info, cutoff):
     return info.st_mtime_ns > cutoff or info.st_ctime_ns > cutoff
 
 
-def stale_entry(scope, fd, name, uid, cutoff, activity, path, unit=False):
+def link_state(info):
+    """The inode fields that a write, chmod, chown, link or unlink normally
+    changes. ctime is included so cross-tick metadata-only changes (xattr,
+    same-mode chmod, an mtime-restoring write) also show, but ctime comes from
+    a coarse filesystem clock (ZFS current_time()): a change in the same tick
+    as a recorded state can leave every one of these fields equal."""
+    return (info.st_mode, info.st_uid, info.st_gid, info.st_mtime_ns, info.st_size,
+            info.st_nlink, info.st_ctime_ns)
+
+
+def self_unlinked(info, cutoff, unlinked):
+    """True when the inode, still with an mtime at or before the cutoff, stat()s
+    exactly as fstat saw it right after this removal unlinked one of its other
+    names inside the same stale unit (mode, uid, gid, mtime, size, nlink and
+    ctime all equal). This is a stat comparison, not proof that nobody touched
+    the inode: see unlink_tracked for the window it cannot close."""
+    return (unlinked is not None and info.st_mtime_ns <= cutoff
+            and unlinked.get(identity(info)) == link_state(info))
+
+
+def stale_entry(scope, fd, name, uid, cutoff, activity, path, unit=False, unlinked=None):
     """Inside a unit only file and symlink times count: removing old files
     (including this pruner's own profile pass) rewrites directory mtimes, while
-    any real write, rename or hardlink leaves a fresh mtime or ctime on a file."""
+    any real write, rename or hardlink leaves a fresh mtime or ctime on a file.
+
+    `unlinked` is remove_stale_tree's record for inodes that have at least two
+    names inside this very stale unit and whose other names it has just
+    removed; only those exact recorded states may carry the ctime that the
+    kernel sets on the inode when a link is removed. scan_stale_tree never
+    passes it, so the whole tree must have mtime and ctime <= cutoff before
+    anything is removed."""
     if name in VCS:
         raise Refuse("source-or-vcs-marker")
     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -629,7 +656,10 @@ def stale_entry(scope, fd, name, uid, cutoff, activity, path, unit=False):
         raise Refuse("symlink-special-file-or-nested-mount")
     if info.st_uid != uid:
         raise Refuse("unexpected-owner")
-    if (unit or not stat.S_ISDIR(info.st_mode)) and touched(info, cutoff):
+    if unit or stat.S_ISDIR(info.st_mode):
+        if unit and touched(info, cutoff):
+            raise Refuse("recent-entry")
+    elif touched(info, cutoff) and not self_unlinked(info, cutoff, unlinked):
         raise Refuse("recent-entry")
     if activity.busy(info, path):
         raise Refuse("active-process-reference")
@@ -648,9 +678,17 @@ def stale_entry(scope, fd, name, uid, cutoff, activity, path, unit=False):
     return info
 
 
-def scan_stale_tree(scope, fd, uid, cutoff, activity, path, depth=0):
+# Distinct multi-link inodes one stale unit may hold in memory (scan counter,
+# then the in-unit record): about 120 MB at worst, well under MemoryMax=512M.
+# Real Cargo trees have one per linked artifact; beyond this, fail closed.
+MAX_TRACKED_HARDLINKS = 262144
+
+
+def scan_stale_tree(scope, fd, uid, cutoff, activity, path, multi_links=None, depth=0):
     """Whole-tree validation before anything is removed: every entry must be
-    untouched since the cutoff, owned, on the cache dataset, and unreferenced."""
+    untouched (mtime and ctime <= cutoff), owned, on the cache dataset, and
+    unreferenced. `multi_links`, if given, counts the names each st_nlink > 1
+    inode has inside this tree."""
     if depth > 64:
         raise Refuse("unexpected-tree-depth")
     own = scope.verify(fd, uid)
@@ -665,37 +703,109 @@ def scan_stale_tree(scope, fd, uid, cutoff, activity, path, depth=0):
             try:
                 if identity(os.fstat(child)) != identity(info):
                     raise Refuse("artifact-replaced")
-                files, size = scan_stale_tree(scope, child, uid, cutoff, activity, child_path, depth + 1)
+                files, size = scan_stale_tree(scope, child, uid, cutoff, activity, child_path, multi_links, depth + 1)
             finally:
                 os.close(child)
             count += files
             allocated += size
         else:
+            if multi_links is not None and info.st_nlink > 1:
+                key = identity(info)
+                if key not in multi_links and len(multi_links) >= MAX_TRACKED_HARDLINKS:
+                    raise Refuse("too-many-hardlinks")
+                multi_links[key] += 1
             count += 1
             allocated += info.st_blocks * 512
     return count, allocated
 
 
-def remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, depth=0):
+def unlink_tracked(fd, name, info, report, in_tree, unlinked):
+    """Unlink one name and count it in `report` as soon as the unlink succeeds.
+
+    Removing one name of a hardlinked inode sets ctime to now on the inode its
+    other names still share (Cargo links build scripts and deps/ outputs this
+    way). `in_tree` holds the names still left in this stale unit for inodes
+    with at least two of them; only for those is the post-unlink state recorded
+    in `unlinked`, so stale_entry can accept that exact state for the next name.
+    An inode whose other names are all outside the unit is never revisited and
+    never recorded.
+
+    Every st_nlink > 1 name is pinned with O_PATH (no contents are opened, and a
+    hardlinked symlink is pinned itself) and must match the validated stat
+    before the unlink; after it, mode, uid, gid, mtime and size must be
+    unchanged and nlink exactly one lower, or the whole unit stops here as
+    recent-entry, whether the surviving names are inside or outside the unit.
+
+    Limit: POSIX has no atomic unlink-and-fstat, and ctime ticks with a coarse
+    filesystem clock. A concurrent writer that rewrites a surviving name with
+    the same length and restores its old mtime, either between unlink() and
+    fstat() or within the same clock tick as the recorded fstat, leaves a state
+    that stat() cannot tell apart from this unlink. As with the pre-unlink
+    process/stat snapshot, this guards against normal concurrent Cargo and tool
+    activity (writes that advance mtime; size, mode, owner or link count
+    changes; renames; cross-tick metadata changes; locks; open references); it
+    never modifies the contents of surviving external links."""
+    key = identity(info)
+    if info.st_nlink <= 1:
+        os.unlink(name, dir_fd=fd)
+        report["removedFiles"] += 1
+        report["removedAllocatedBytes"] += info.st_blocks * 512
+        in_tree.pop(key, None)
+        unlinked.pop(key, None)
+        return
+    pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        before = os.fstat(pinned)
+        if identity(before) != key:
+            raise Refuse("artifact-replaced")
+        if link_state(before) != link_state(info):
+            raise Refuse("recent-entry")
+        os.unlink(name, dir_fd=fd)
+        # Counted before anything else can fail, so a later error still
+        # reports this unit as partial.
+        report["removedFiles"] += 1
+        report["removedAllocatedBytes"] += info.st_blocks * 512
+        after = os.fstat(pinned)
+    finally:
+        os.close(pinned)
+    if link_state(after)[:-1] != link_state(info)[:-2] + (info.st_nlink - 1,):
+        in_tree.pop(key, None)
+        unlinked.pop(key, None)
+        raise Refuse("recent-entry")
+    remaining = in_tree.get(key, 0) - 1
+    if remaining <= 0 or after.st_nlink == 0:
+        in_tree.pop(key, None)
+        unlinked.pop(key, None)
+    else:
+        in_tree[key] = remaining
+        unlinked[key] = link_state(after)
+
+
+def remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, in_tree=None, unlinked=None, depth=0):
+    # Scoped to one stale unit: a fresh record per top-level call, never shared
+    # with scan_stale_tree, other units or other accounts. Without `in_tree`
+    # (scan_stale_tree's in-unit link counts) no ctime exemption is granted.
+    if in_tree is None:
+        in_tree = Counter()
+    if unlinked is None:
+        unlinked = {}
     if depth > 64:
         raise Refuse("unexpected-tree-depth")
     for entry in list(entries(fd)):
         child_path = path + "/" + entry.name
         # Revalidate each name immediately before its descriptor-relative removal.
-        info = stale_entry(scope, fd, entry.name, uid, cutoff, activity, child_path)
+        info = stale_entry(scope, fd, entry.name, uid, cutoff, activity, child_path, unlinked=unlinked)
         if stat.S_ISDIR(info.st_mode):
             child = scope.open_child(fd, entry.name, uid)
             try:
                 if identity(os.fstat(child)) != identity(info):
                     raise Refuse("artifact-replaced")
-                remove_stale_tree(scope, child, uid, cutoff, activity, child_path, report, depth + 1)
+                remove_stale_tree(scope, child, uid, cutoff, activity, child_path, report, in_tree, unlinked, depth + 1)
             finally:
                 os.close(child)
             os.rmdir(entry.name, dir_fd=fd)
         else:
-            os.unlink(entry.name, dir_fd=fd)
-            report["removedFiles"] += 1
-            report["removedAllocatedBytes"] += info.st_blocks * 512
+            unlink_tracked(fd, entry.name, info, report, in_tree, unlinked)
 
 
 SIBLING_LOCK_SUFFIXES = (".dyndrv.lock", ".lock")
@@ -746,14 +856,18 @@ def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, pa
     try:
         if identity(os.fstat(fd)) != identity(info):
             raise Refuse("artifact-replaced")
-        count, allocated = scan_stale_tree(scope, fd, uid, cutoff, activity, path)
+        multi_links = Counter()
+        count, allocated = scan_stale_tree(scope, fd, uid, cutoff, activity, path, multi_links)
+        # Only inodes with two or more names inside this unit are ever revisited.
+        in_tree = Counter({key: names for key, names in multi_links.items() if names > 1})
+        del multi_links
         report["eligibleFiles"] += count
         report["eligibleAllocatedBytes"] += allocated
         if apply:
             current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
             if identity(current) != identity(info):
                 raise Refuse("artifact-replaced")
-            remove_stale_tree(scope, fd, uid, cutoff, activity, path, report)
+            remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, in_tree)
             os.rmdir(name, dir_fd=parent_fd)
             report["removedUnits"] += 1
     finally:

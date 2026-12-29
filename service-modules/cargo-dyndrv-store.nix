@@ -14,7 +14,10 @@
     hybrid worktrees of one user share a copy-on-write rustc incremental
     baseline (`shared-incremental/v2/`) and fall back to private incremental
     state whenever sharing cannot be set up safely. Drivers without this
-    feature ignore the variable.
+    feature ignore the variable. Login and interactive sessions of enabled
+    system shells also default it to `1` when it is unset, so new shells under
+    session managers started before a deployment pick it up. An inherited
+    value, including `0` or an empty string to opt out, is kept.
   '';
 
   roles.default = {
@@ -27,6 +30,11 @@
         ...
       }: let
         cargoDyndrvPackages = inputs.cargo-dyndrv.packages.${pkgs.stdenv.hostPlatform.system};
+        # `-`, not `:-`: an empty value opts out just like `0`.
+        sharedIncrementalOrDefault = "\${CARGO_DYNDRV_SHARED_INCREMENTAL-1}";
+        defaultSharedIncremental = ''
+          export CARGO_DYNDRV_SHARED_INCREMENTAL="${sharedIncrementalOrDefault}"
+        '';
       in {
         nix.settings.experimental-features = lib.mkAfter ["ca-derivations"];
         assertions = [
@@ -60,6 +68,22 @@
           # without the feature ignore it.
           CARGO_DYNDRV_SHARED_INCREMENTAL = "1";
         };
+
+        # NixOS copies session variables into /etc/set-environment as
+        # unconditional exports, which would overwrite an inherited opt-out in
+        # shells started without an initialized environment. Only default the
+        # variable there; PAM keeps the literal `1` from above, since pam_env
+        # does not understand shell expansions.
+        environment.variables.CARGO_DYNDRV_SHARED_INCREMENTAL =
+          lib.mkForce sharedIncrementalOrDefault;
+
+        # Session variables only reach new sessions. Long-lived tmux servers,
+        # lingering user managers and similar parents pass on their old,
+        # already initialized environment, so /etc/set-environment is skipped.
+        # Default the variable in login and interactive sessions of enabled
+        # system shells too, again keeping any inherited value.
+        environment.loginShellInit = defaultSharedIncremental;
+        environment.interactiveShellInit = defaultSharedIncremental;
       };
     };
   };

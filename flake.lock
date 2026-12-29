@@ -1,5 +1,26 @@
 {
   "nodes": {
+    "cargo-dyndrv": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798563215,
+        "narHash": "sha256-bXgisdxRMATmwzjV4iWf/dUeIhrvBglnJK+FcdytqXo=",
+        "owner": "lcnbr",
+        "repo": "cargo-dyndrv",
+        "rev": "d9a088bff32c7adaacf140160a26cd655b8dcfbc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lcnbr",
+        "repo": "cargo-dyndrv",
+        "rev": "d9a088bff32c7adaacf140160a26cd655b8dcfbc",
+        "type": "github"
+      }
+    },
     "clan-core": {
       "inputs": {
         "data-mesher": "data-mesher",
@@ -355,6 +376,7 @@
     },
     "root": {
       "inputs": {
+        "cargo-dyndrv": "cargo-dyndrv",
         "clan-core": "clan-core",
         "codex-nix": "codex-nix",
         "flake-parts": "flake-parts",

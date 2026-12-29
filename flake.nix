@@ -17,6 +17,10 @@
       inputs.flake-parts.follows = "flake-parts";
     };
     impermanence.url = "github:nix-community/impermanence";
+    cargo-dyndrv = {
+      url = "github:lcnbr/cargo-dyndrv/d9a088bff32c7adaacf140160a26cd655b8dcfbc";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     clan-core = {
       url = "git+https://git.clan.lol/clan/clan-core";
       inputs.nixpkgs.follows = "nixpkgs"; # Needed if your configuration uses nixpkgs unstable.
@@ -61,7 +65,9 @@
         modules.tailscale = import ./service-modules/tailscale.nix;
         modules.amp-runner = import ./service-modules/amp-runner.nix;
         modules.nixci-cache = import ./service-modules/nixci-cache.nix;
-        modules.cargo-dyndrv-store = import ./service-modules/cargo-dyndrv-store.nix;
+        modules.cargo-dyndrv-store = import ./service-modules/cargo-dyndrv-store.nix {
+          inherit inputs;
+        };
         modules.codex-usage-dashboard = import ./service-modules/codex-usage-dashboard.nix {
           inherit inputs;
         };

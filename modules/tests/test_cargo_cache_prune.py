@@ -404,6 +404,12 @@ class PruneTests(unittest.TestCase):
         self.assertIn((self.account.name, "ab", "hybrid-" + "f" * 64), units)
         self.assertIn(self.parts[:3], units)
         self.assertNotIn((self.account.name, "ab"), units)
+        # Sibling lock files are never units, whatever their type.
+        prefix = self.cache / self.account.name / "ab"
+        (prefix / ("hybrid-" + "f" * 64 + ".dyndrv.lock")).touch()
+        (prefix / "0123456789abcd.lock").symlink_to(self.base)
+        (self.cache / self.account.name / "custom-target.lock").mkdir()
+        self.assertEqual(sorted(units), sorted(prune.stale_units(self.scope, self.account, prune.Counter())))
 
     def test_untouched_cargo_workspace_hash_dir_is_removed_whole(self):
         artifact = self.artifact()
@@ -1005,6 +1011,533 @@ class PruneTests(unittest.TestCase):
         reasons = prune.Counter()
         self.assertEqual(list(prune.profiles(self.scope, other, reasons)), [])
         self.assertEqual(reasons["account-cache-absent"], 1)
+
+    # cargo-dyndrv hybrid trees: <2hex>/hybrid-<64hex>/[<triple>/]<profile>,
+    # guarded by the sibling lock <2hex>/hybrid-<64hex>.dyndrv.lock.
+
+    HYBRID = "hybrid-" + "c" * 64
+
+    def use_hybrid_profile(self, *profile, sibling_lock=True):
+        """Point self.parts/self.profile (and the artifact helpers) at a hybrid
+        tree profile; the 14-hex profile from setUp stays in place."""
+        self.parts = (self.account.name, "ab", self.HYBRID) + (profile or ("debug",))
+        self.profile = self.cache.joinpath(*self.parts)
+        self.profile.mkdir(parents=True)
+        for cache in ("deps", ".fingerprint", "incremental"):
+            (self.profile / cache).mkdir()
+        (self.profile / ".cargo-build-lock").touch()
+        self.sibling_lock = self.cache / self.account.name / "ab" / (self.HYBRID + ".dyndrv.lock")
+        if sibling_lock:
+            self.sibling_lock.touch()
+        return self.profile
+
+    def run_process_profile(self, apply=True, activity_reader=None):
+        return prune.process_profile(self.scope, self.account, self.parts, self.cutoff, apply,
+                                     activity_reader=activity_reader or (lambda **kwargs: prune.Activity()))
+
+    def must_not_scan(self, **kwargs):
+        raise AssertionError("process scan requested for a refused profile")
+
+    def try_lock(self, path, mode):
+        """True if a fresh descriptor can take `mode` | LOCK_NB right now."""
+        with open(path, "rb") as stream:
+            try:
+                fcntl.flock(stream, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def try_exclusive(self, path):
+        """What a cargo-dyndrv clean does: LOCK_EX|LOCK_NB."""
+        return self.try_lock(path, fcntl.LOCK_EX)
+
+    def lock_outcome(self, path):
+        """Whether a cargo-dyndrv build (LOCK_SH) and clean (LOCK_EX) could
+        start right now: {"build": bool, "clean": bool}."""
+        return {"build": self.try_lock(path, fcntl.LOCK_SH), "clean": self.try_lock(path, fcntl.LOCK_EX)}
+
+    BLOCKED = {"build": False, "clean": False}
+    FREE = {"build": True, "clean": True}
+
+    def test_hybrid_profiles_discovered_and_sibling_locks_not_unrecognized(self):
+        self.use_hybrid_profile()
+        nested = self.cache.joinpath(self.account.name, "ab", self.HYBRID, "x86_64-unknown-linux-gnu", "release")
+        nested.mkdir(parents=True)
+        for name in ("deps", ".fingerprint"):
+            (nested / name).mkdir()
+        (nested / ".cargo-lock").touch()
+        prefix = self.cache / self.account.name / "ab"
+        (prefix / "0123456789abcd.lock").touch()
+        # Still unrecognized: near-miss names, and a lock name that is not a file.
+        (prefix / ("hybrid-" + "c" * 63)).mkdir()
+        (prefix / ("hybrid-" + "d" * 64 + ".dyndrv.lock")).symlink_to(self.base)
+        reasons = prune.Counter()
+        found = set(prune.profiles(self.scope, self.account, reasons))
+        hybrid = (self.account.name, "ab", self.HYBRID)
+        self.assertEqual(found, {(self.account.name, "ab", "0123456789abcd", "debug"),
+                                 hybrid + ("debug",),
+                                 hybrid + ("x86_64-unknown-linux-gnu", "release")})
+        self.assertEqual(reasons["unrecognized-hash-entry"], 2)
+        self.assertEqual(reasons["unsafe-workspace-hash"], 0)
+
+    def test_hybrid_tree_requires_real_profile_markers(self):
+        tree = self.cache.joinpath(self.account.name, "ab", self.HYBRID, "debug")
+        (tree / "deps").mkdir(parents=True)  # no .fingerprint, no Cargo lock
+        found = list(prune.profiles(self.scope, self.account, prune.Counter()))
+        self.assertEqual(found, [self.parts])
+
+    def test_unsafe_hash_directory_does_not_hide_prefix_siblings(self):
+        self.use_hybrid_profile()
+        broken = self.cache / self.account.name / "ab" / "fedcba98765432"
+        broken.symlink_to(self.cache.joinpath(*self.parts[:3]), target_is_directory=True)
+        reasons = prune.Counter()
+        found = set(prune.profiles(self.scope, self.account, reasons))
+        self.assertIn(self.parts, found)
+        self.assertIn((self.account.name, "ab", "0123456789abcd", "debug"), found)
+        self.assertEqual(reasons["unsafe-workspace-hash"], 1)
+
+    def test_active_hybrid_profile_prunes_old_intermediates_only(self):
+        self.use_hybrid_profile()
+        old = self.artifact()
+        young = self.artifact("libyoung-0123456789abcdef.rmeta")
+        os.utime(young, ns=(self.cutoff + 1, self.cutoff + 1))
+        unit = self.fingerprint()
+        session = self.session()
+        working = self.session("s-abcd-abcd-working")
+        build = self.profile / "build" / "native-0123456789abcdef" / "out"
+        build.mkdir(parents=True)
+        (build / "libnative.a").write_bytes(b"native")
+        self.old(build / "libnative.a")
+        report = self.run_process_profile()
+        self.assertEqual(report["state"], "cleaned")
+        self.assertFalse(old.exists())
+        self.assertFalse(unit.exists())
+        self.assertFalse(session.exists())
+        self.assertTrue(young.exists())
+        self.assertTrue(working.exists())
+        self.assertTrue((build / "libnative.a").exists())
+        self.assertEqual(report["removedFiles"], 1 + 3 + 4)
+        self.assertEqual(report["removedUnits"], 2)
+        # Never created, removed or replaced by the profile pass.
+        self.assertTrue(self.sibling_lock.is_file())
+        self.assertFalse((self.cache / self.account.name / "ab" / (self.HYBRID + ".lock")).exists())
+
+    def test_hybrid_profile_without_sibling_lock_is_pruned_and_lock_not_created(self):
+        self.use_hybrid_profile(sibling_lock=False)
+        artifact = self.artifact()
+        report = self.run_process_profile()
+        self.assertEqual(report["state"], "cleaned")
+        self.assertFalse(artifact.exists())
+        self.assertFalse(self.sibling_lock.exists())
+
+    def test_held_sibling_dyndrv_lock_skips_hybrid_profile(self):
+        self.use_hybrid_profile()
+        artifact = self.artifact()
+        before = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
+        with open(self.sibling_lock, "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = self.run_process_profile(activity_reader=self.must_not_scan)
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual(dict(report["reasons"]), {"active-sibling-lock": 1})
+        self.assertEqual((report["removedFiles"], report["createdLocks"]), (0, 0))
+        # Refused before Cargo's compatibility locks would be created.
+        self.assertEqual(before, sorted(path.relative_to(self.cache) for path in self.cache.rglob("*")))
+        report = self.run_process_profile()
+        self.assertEqual(report["state"], "cleaned")
+        self.assertFalse(artifact.exists())
+        self.assertTrue(self.sibling_lock.exists())
+
+    def test_held_plain_sibling_lock_skips_workspace_profile(self):
+        artifact = self.artifact()
+        lock = self.cache.joinpath(*self.parts[:2]) / (self.parts[2] + ".lock")
+        lock.touch()
+        with open(lock, "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = self.run_process_profile(activity_reader=self.must_not_scan)
+        self.assertEqual(report["reasons"]["active-sibling-lock"], 1)
+        self.assertTrue(artifact.exists())
+
+    def test_shared_sibling_lock_holder_skips_hybrid_profile(self):
+        # cargo-dyndrv holds its .dyndrv.lock LOCK_SH for a whole build.
+        self.use_hybrid_profile()
+        artifact = self.artifact()
+        before = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
+        with open(self.sibling_lock, "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            report = self.run_process_profile(activity_reader=self.must_not_scan)
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual(dict(report["reasons"]), {"active-sibling-lock": 1})
+        self.assertEqual((report["removedFiles"], report["createdLocks"]), (0, 0))
+        self.assertTrue(artifact.exists())
+        self.assertEqual(before, sorted(path.relative_to(self.cache) for path in self.cache.rglob("*")))
+
+    def test_shared_sibling_lock_holder_preserves_stale_tree(self):
+        name = "hybrid-" + "e" * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        lock.touch()
+        self.old(lock)
+        before = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
+        with open(lock, "rb") as holder:
+            fcntl.flock(holder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            report = self.stale(("ab", name), activity_reader=self.must_not_scan)
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual(dict(report["reasons"]), {"active-sibling-lock": 1})
+        self.assertEqual(report["removedFiles"], 0)
+        self.assertEqual(before, sorted(path.relative_to(self.cache) for path in self.cache.rglob("*")))
+
+    def test_sibling_lock_held_through_probe_scan_and_prune(self):
+        self.use_hybrid_profile()
+        artifact = self.artifact()
+        record = self.base / "lock-probe-record"
+        real = prune.prune_profile
+        def prune_profile(scope, profile_fd, uid, cutoff, activity, apply, report):
+            # Runs in the forked worker: report whether a cargo-dyndrv build
+            # (LOCK_SH) or clean (LOCK_EX) could start before and after the
+            # real work, via a file the test can read.
+            outcome = [self.lock_outcome(self.sibling_lock)]
+            real(scope, profile_fd, uid, cutoff, activity, apply, report)
+            outcome.append(self.lock_outcome(self.sibling_lock))
+            with open(record, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"apply": apply, "outcome": outcome}) + "\n")
+        during_scan = []
+        def scan(**kwargs):
+            # The coordinator's /proc scan runs between the worker's probe and
+            # its real pass; the worker must still hold the sibling lock.
+            during_scan.append(self.lock_outcome(self.sibling_lock))
+            return prune.Activity()
+        with mock.patch.object(prune, "prune_profile", side_effect=prune_profile):
+            report = self.run_process_profile(activity_reader=scan)
+        self.assertEqual(report["state"], "cleaned")
+        self.assertFalse(artifact.exists())
+        calls = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual(calls, [{"apply": False, "outcome": [self.BLOCKED, self.BLOCKED]},
+                                 {"apply": True, "outcome": [self.BLOCKED, self.BLOCKED]}])
+        self.assertEqual(during_scan, [self.BLOCKED])
+        # Released (and no descriptor leaked) once the worker has finished.
+        self.assertEqual(self.lock_outcome(self.sibling_lock), self.FREE)
+
+    def test_sibling_lock_held_through_stale_tree_probe_and_scan(self):
+        name = "hybrid-" + "e" * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        lock.touch()
+        self.old(lock)
+        record = self.base / "stale-lock-probe-record"
+        real = prune.prune_stale
+        def prune_stale(*args, **kwargs):
+            # Forked worker: the outer sibling lock is reused, never re-taken
+            # (a second LOCK_EX would block on the worker's own lock).
+            outcome = [self.lock_outcome(lock)]
+            real(*args, **kwargs)
+            outcome.append(self.lock_outcome(lock))
+            with open(record, "a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"apply": args[6], "locked": kwargs.get("siblings") is not None,
+                                         "outcome": outcome}) + "\n")
+        during_scan = []
+        def scan(**kwargs):
+            during_scan.append(self.lock_outcome(lock))
+            return prune.Activity()
+        with mock.patch.object(prune, "prune_stale", side_effect=prune_stale):
+            report = self.stale(("ab", name), activity_reader=scan)
+        self.assertEqual(during_scan, [self.BLOCKED])
+        self.assertEqual(report["state"], "cleaned")
+        self.assertFalse(root.exists())
+        calls = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual(calls, [{"apply": False, "locked": True, "outcome": [self.BLOCKED, self.BLOCKED]},
+                                 {"apply": True, "locked": True, "outcome": [self.BLOCKED, self.BLOCKED]}])
+        self.assertTrue(lock.is_file())
+        self.assertEqual(self.lock_outcome(lock), self.FREE)
+
+    def test_prune_stale_without_outer_locks_takes_them_itself(self):
+        name = "hybrid-" + "e" * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        lock.touch()
+        path = str(root)
+        with self.scope.open_relative((self.account.name, "ab"), self.account.uid) as parent:
+            with open(lock, "rb") as holder:
+                fcntl.flock(holder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                with self.assertRaisesRegex(prune.Refuse, "active-sibling-lock"):
+                    prune.prune_stale(self.scope, parent, name, self.account.uid, self.cutoff,
+                                      prune.Activity(), True, self.report(), path)
+            self.assertTrue(root.exists())
+            seen = []
+            real = prune.prune_stale_locked
+            def locked(*args):
+                seen.append(self.lock_outcome(lock))
+                real(*args)
+            with mock.patch.object(prune, "prune_stale_locked", side_effect=locked):
+                prune.prune_stale(self.scope, parent, name, self.account.uid, self.cutoff,
+                                  prune.Activity(), True, self.report(), path)
+        self.assertEqual(seen, [self.BLOCKED])
+        self.assertFalse(root.exists())
+        self.assertEqual(self.lock_outcome(lock), self.FREE)
+
+    def test_sibling_lock_removed_or_replaced_during_stale_scan_refuses(self):
+        """The outer sibling lock handles are revalidated after the /proc scan:
+        a lock removed, replaced or hardlinked meanwhile refuses removal."""
+        def remove(lock):
+            lock.unlink()
+        def replace(lock):
+            lock.unlink()
+            lock.touch()
+        def hardlink(lock):
+            os.link(lock, self.base / "sibling-lock-hardlink")
+        cases = (("removed", remove, "filesystem-error-2"),
+                 ("replaced", replace, "lock-replaced-or-hardlinked"),
+                 ("hardlinked", hardlink, "lock-replaced-or-hardlinked"))
+        for digit, (label, change, expected) in zip("123", cases):
+            with self.subTest(change=label):
+                name = "hybrid-" + digit * 64
+                root = self.stale_tree("ab", name)
+                lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+                lock.touch()
+                self.old(lock)
+                def scan(**kwargs):
+                    change(lock)
+                    return prune.Activity()
+                report = self.stale(("ab", name), activity_reader=scan)
+                self.assertEqual(report["state"], "skipped")
+                self.assertEqual(dict(report["reasons"]), {expected: 1})
+                self.assertEqual((report["removedFiles"], report["removedUnits"]), (0, 0))
+                self.assertTrue((root / "release" / "tool").exists())
+                self.assertTrue((root / "release" / "deps" / "libx-0123456789abcdef.rlib").exists())
+
+    def test_sibling_lock_appearing_during_activity_scan_refuses(self):
+        """A previously absent sibling lock created and locked (as a starting
+        cargo-dyndrv build would) during the /proc scan refuses removal."""
+        name = "hybrid-" + "e" * 64
+        stale_lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        self.use_hybrid_profile(sibling_lock=False)
+        artifact = self.artifact()
+        root = self.stale_tree("ab", name)
+        cases = (
+            ("profile", self.sibling_lock, self.run_process_profile),
+            ("stale-tree", stale_lock, lambda activity_reader: self.stale(("ab", name), activity_reader=activity_reader)),
+        )
+        for label, lock, run in cases:
+            for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                with self.subTest(unit=label, mode=mode):
+                    holders = []
+                    def scan(**kwargs):
+                        holder = open(lock, "xb")
+                        holders.append(holder)
+                        fcntl.flock(holder, mode | fcntl.LOCK_NB)
+                        return prune.Activity()
+                    try:
+                        report = run(activity_reader=scan)
+                    finally:
+                        for holder in holders:
+                            holder.close()
+                    self.assertEqual(len(holders), 1)
+                    self.assertEqual(report["state"], "skipped")
+                    self.assertEqual(dict(report["reasons"]), {"active-sibling-lock": 1})
+                    self.assertEqual(report["removedFiles"], 0)
+                    self.assertTrue(artifact.exists())
+                    self.assertTrue((root / "release" / "tool").exists())
+                    lock.unlink()
+
+    def change_sibling_lock_during_apply_scan(self, digit, existing, change):
+        """Run one stale unit whose sibling .dyndrv.lock is changed by `change`
+        (in the forked worker) right after the apply=True scan_stale_tree, i.e.
+        after process_stale_unit's post-activity-scan revalidation but before
+        remove_stale_tree. Returns (report, root, top-level scan apply flags)."""
+        name = "hybrid-" + digit * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        if existing:
+            lock.touch()
+            self.old(lock)
+        record = self.base / ("apply-scan-record-" + digit)
+        real = prune.scan_stale_tree
+        top_level = []
+        def scan_stale_tree(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if kwargs.get("depth", args[7] if len(args) > 7 else 0) == 0:
+                top_level.append(True)
+                apply_pass = len(top_level) == 2  # probe first, then apply
+                with open(record, "a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(apply_pass) + "\n")
+                if apply_pass:
+                    # Raw descriptor: held LOCK_SH, like a starting cargo-dyndrv
+                    # build, until the forked worker exits.
+                    fd = change(lock)
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return result
+        with mock.patch.object(prune, "scan_stale_tree", side_effect=scan_stale_tree):
+            report = self.stale(("ab", name))
+        calls = [json.loads(line) for line in record.read_text().splitlines()]
+        return report, root, lock, calls
+
+    def assert_stale_tree_preserved(self, report, root, calls):
+        self.assertEqual(calls, [False, True])
+        self.assertEqual(report["state"], "skipped")
+        self.assertEqual((report["removedFiles"], report["removedUnits"]), (0, 0))
+        self.assertTrue((root / "release" / "tool").exists())
+        self.assertTrue((root / "release" / ".cargo-lock").exists())
+        self.assertTrue((root / "release" / "deps" / "libx-0123456789abcdef.rlib").exists())
+
+    def test_sibling_lock_appearing_during_apply_scan_refuses(self):
+        """A previously absent .dyndrv.lock created and LOCK_SH-locked during
+        the apply pass's scan_stale_tree is caught right before removal."""
+        def create(lock):
+            return os.open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+        report, root, lock, calls = self.change_sibling_lock_during_apply_scan("7", False, create)
+        self.assert_stale_tree_preserved(report, root, calls)
+        self.assertEqual(dict(report["reasons"]), {"active-sibling-lock": 1})
+        self.assertTrue(lock.is_file())
+
+    def test_sibling_lock_replaced_during_apply_scan_refuses(self):
+        """An existing .dyndrv.lock unlinked and replaced by a new LOCK_SH-held
+        one during the apply pass's scan_stale_tree is caught right before
+        removal (the held outer descriptor no longer matches the name)."""
+        def replace(lock):
+            lock.unlink()
+            return os.open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+        report, root, lock, calls = self.change_sibling_lock_during_apply_scan("8", True, replace)
+        self.assert_stale_tree_preserved(report, root, calls)
+        self.assertEqual(sum(report["reasons"].values()), 1)
+        self.assertIn(next(iter(report["reasons"])),
+                      {"lock-replaced-or-hardlinked", "active-sibling-lock", "filesystem-error-2"})
+        self.assertTrue(lock.is_file())
+
+    def test_old_sibling_locks_survive_stale_pass_and_guard_profile_pass(self):
+        """Two passes as main() runs them: an old .dyndrv.lock (regular and held
+        LOCK_SH by a build, symlinked, or hardlinked) is never a stale unit of
+        its own, and still protects its active hybrid tree afterwards."""
+        self.use_hybrid_profile(sibling_lock=False)
+        artifact = self.artifact()
+        young = self.artifact("libyoung-0123456789abcdef.rmeta")
+        os.utime(young, ns=(self.cutoff + 1, self.cutoff + 1))
+        outside = self.base / "sibling-lock-target"
+        outside.write_text("keep")
+        def regular(path):
+            path.touch()
+        def symlink(path):
+            path.symlink_to(outside)
+        def hardlink(path):
+            path.touch()
+            os.link(path, self.base / "sibling-lock-hardlink")
+        cases = {
+            "regular": (regular, "active-sibling-lock"),
+            "symlink": (symlink, "symlink-special-file-or-nested-mount"),
+            "hardlink": (hardlink, "lock-replaced-or-hardlinked"),
+        }
+        hybrid = (self.account.name, "ab", self.HYBRID)
+        for label, (make, expected) in cases.items():
+            with self.subTest(lock=label):
+                make(self.sibling_lock)
+                self.old(self.sibling_lock)
+                plain = self.cache / self.account.name / "ab" / (self.HYBRID + ".lock")
+                plain.touch()
+                self.old(plain)
+                top = self.cache / self.account.name / "custom-target.dyndrv.lock"
+                top.touch()
+                self.old(top)
+                with open(self.sibling_lock if label == "regular" else os.devnull, "rb") as holder:
+                    if label == "regular":
+                        fcntl.flock(holder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    reasons = prune.Counter()
+                    units = list(prune.stale_units(self.scope, self.account, reasons))
+                    self.assertNotIn(hybrid[:2] + (self.HYBRID + ".dyndrv.lock",), units)
+                    self.assertNotIn(hybrid[:2] + (self.HYBRID + ".lock",), units)
+                    self.assertNotIn((self.account.name, "custom-target.dyndrv.lock"), units)
+                    self.assertIn(hybrid, units)
+                    for parts in units:
+                        prune.process_stale_unit(self.scope, self.account, parts, self.cutoff, True,
+                                                 activity_reader=lambda **kwargs: prune.Activity())
+                    self.assertTrue(os.path.lexists(self.sibling_lock))
+                    self.assertTrue(plain.exists() and top.exists())
+                    self.assertTrue(artifact.exists())
+                    found = list(prune.profiles(self.scope, self.account, reasons))
+                    self.assertIn(self.parts, found)
+                    report = prune.process_profile(self.scope, self.account, self.parts, self.cutoff, True,
+                                                   activity_reader=self.must_not_scan)
+                self.assertEqual(report["state"], "skipped")
+                self.assertEqual(dict(report["reasons"]), {expected: 1})
+                self.assertTrue(artifact.exists())
+                self.assertTrue(os.path.lexists(self.sibling_lock))
+                self.assertEqual(outside.read_text(), "keep")
+                self.sibling_lock.unlink()
+
+    def unsafe_sibling_locks(self):
+        """Each case replaces the sibling .dyndrv.lock and names the refusal."""
+        outside = self.base / "sibling-lock-target"
+        def symlink(path):
+            outside.write_text("keep")
+            path.symlink_to(outside)
+        def hardlink(path):
+            path.touch()
+            os.link(path, self.base / "sibling-lock-hardlink")
+        def directory(path):
+            path.mkdir()
+        return outside, {
+            "symlink": (symlink, "symlink-special-file-or-nested-mount"),
+            "fifo": (os.mkfifo, "symlink-special-file-or-nested-mount"),
+            "hardlink": (hardlink, "lock-replaced-or-hardlinked"),
+            "directory": (directory, "symlink-special-file-or-nested-mount"),
+        }
+
+    def test_unsafe_sibling_locks_refused_without_touching_anything(self):
+        self.use_hybrid_profile(sibling_lock=False)
+        artifact = self.artifact()
+        outside, cases = self.unsafe_sibling_locks()
+        for label, (make, expected) in cases.items():
+            with self.subTest(lock=label):
+                make(self.sibling_lock)
+                before = sorted(path.relative_to(self.cache) for path in self.cache.rglob("*"))
+                report = self.run_process_profile(activity_reader=self.must_not_scan)
+                self.assertEqual(report["state"], "skipped")
+                self.assertEqual(dict(report["reasons"]), {expected: 1})
+                self.assertEqual(report["removedFiles"], 0)
+                self.assertTrue(artifact.exists())
+                self.assertEqual(before, sorted(path.relative_to(self.cache) for path in self.cache.rglob("*")))
+                if label == "symlink":
+                    self.assertEqual(outside.read_text(), "keep")
+                if self.sibling_lock.is_dir() and not self.sibling_lock.is_symlink():
+                    self.sibling_lock.rmdir()
+                else:
+                    self.sibling_lock.unlink()
+
+    def test_unsafe_sibling_locks_also_preserve_stale_trees(self):
+        name = "hybrid-" + "e" * 64
+        root = self.stale_tree("ab", name)
+        lock = self.cache / self.account.name / "ab" / (name + ".dyndrv.lock")
+        outside, cases = self.unsafe_sibling_locks()
+        for label, (make, expected) in cases.items():
+            with self.subTest(lock=label):
+                make(lock)
+                report = self.stale(("ab", name), activity_reader=self.must_not_scan)
+                self.assertEqual(dict(report["reasons"]), {expected: 1})
+                self.assertTrue((root / "release" / "tool").exists())
+                if lock.is_dir() and not lock.is_symlink():
+                    lock.rmdir()
+                else:
+                    lock.unlink()
+
+    def test_locked_siblings_checks_owner_and_closes_descriptors(self):
+        self.use_hybrid_profile()
+        with self.scope.open_relative(self.parts[:2], self.account.uid) as parent:
+            with self.assertRaisesRegex(prune.Refuse, "unexpected-owner"):
+                with prune.locked_siblings(self.scope, parent, self.HYBRID, self.account.uid + 1):
+                    pass
+            self.assertTrue(self.try_exclusive(self.sibling_lock))
+            with prune.locked_siblings(self.scope, parent, self.HYBRID, self.account.uid) as held:
+                self.assertEqual([name for name, _ in held], [self.HYBRID + ".dyndrv.lock"])
+                self.assertEqual(held.absent, [self.HYBRID + ".lock"])
+                # Exclusive: neither a cargo-dyndrv build nor a clean can start.
+                self.assertEqual(self.lock_outcome(self.sibling_lock), self.BLOCKED)
+                prune.revalidate_siblings(self.scope, parent, held, self.account.uid)
+                plain = self.cache / self.account.name / "ab" / (self.HYBRID + ".lock")
+                plain.touch()
+                with self.assertRaisesRegex(prune.Refuse, "active-sibling-lock"):
+                    prune.revalidate_siblings(self.scope, parent, held, self.account.uid)
+                plain.unlink()
+            self.assertEqual(self.lock_outcome(self.sibling_lock), self.FREE)
+            # A lock file is never treated as having sibling locks of its own.
+            with prune.locked_siblings(self.scope, parent, self.HYBRID + ".dyndrv.lock", self.account.uid) as held:
+                self.assertEqual(held, [])
 
     def test_real_mount_guard_rejects_synthetic_cache(self):
         with self.assertRaises(prune.Refuse):

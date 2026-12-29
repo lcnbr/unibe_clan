@@ -236,8 +236,16 @@ def entries(fd):
         yield from iterator
 
 
+# <2hex>/<14hex>: Cargo's own workspace build dirs; <2hex>/hybrid-<64hex>:
+# cargo-dyndrv's per-derivation trees. Both hold <profile> or <triple>/<profile>.
+WORKSPACE_HASH = re.compile(r"[0-9a-f]{14}|hybrid-[0-9a-f]{64}")
+SIBLING_LOCK_SUFFIXES = (".dyndrv.lock", ".lock")
+SIBLING_LOCK = re.compile(r"(?:[0-9a-f]{14}|hybrid-[0-9a-f]{64})(?:\.dyndrv\.lock|\.lock)")
+
+
 def profiles(scope, account, reasons):
-    """Only Cargo's two-component workspace hashes and up to triple/profile."""
+    """Only recognized workspace hashes (Cargo's two-component hash or
+    cargo-dyndrv's hybrid-<hash>) and up to triple/profile."""
     try:
         with scope.open_relative((account.name,), account.uid) as user_fd:
             for prefix in entries(user_fd):
@@ -247,33 +255,41 @@ def profiles(scope, account, reasons):
                 try:
                     with scope.open_relative((account.name, prefix.name), account.uid) as prefix_fd:
                         for suffix in entries(prefix_fd):
-                            if not re.fullmatch(r"[0-9a-f]{14}", suffix.name):
-                                reasons["unrecognized-hash-entry"] += 1
+                            if not WORKSPACE_HASH.fullmatch(suffix.name):
+                                # A workspace's own sibling lock file (e.g. cargo-dyndrv's
+                                # hybrid-<hash>.dyndrv.lock) is expected, not unrecognized.
+                                if not (SIBLING_LOCK.fullmatch(suffix.name)
+                                        and suffix.is_file(follow_symlinks=False)):
+                                    reasons["unrecognized-hash-entry"] += 1
                                 continue
                             hash_parts = (account.name, prefix.name, suffix.name)
-                            with scope.open_relative(hash_parts, account.uid) as hash_fd:
-                                for entry in entries(hash_fd):
-                                    if not entry.is_dir(follow_symlinks=False):
-                                        continue
-                                    try:
-                                        profile_fd = scope.open_child(hash_fd, entry.name, account.uid)
+                            # One unsafe hash directory must not hide its prefix's siblings.
+                            try:
+                                with scope.open_relative(hash_parts, account.uid) as hash_fd:
+                                    for entry in entries(hash_fd):
+                                        if not entry.is_dir(follow_symlinks=False):
+                                            continue
                                         try:
-                                            if is_profile(profile_fd):
-                                                yield hash_parts + (entry.name,)
-                                            else:
-                                                for nested in entries(profile_fd):
-                                                    if not nested.is_dir(follow_symlinks=False):
-                                                        continue
-                                                    nested_fd = scope.open_child(profile_fd, nested.name, account.uid)
-                                                    try:
-                                                        if is_profile(nested_fd):
-                                                            yield hash_parts + (entry.name, nested.name)
-                                                    finally:
-                                                        os.close(nested_fd)
-                                        finally:
-                                            os.close(profile_fd)
-                                    except (OSError, Refuse):
-                                        reasons["unsafe-profile-directory"] += 1
+                                            profile_fd = scope.open_child(hash_fd, entry.name, account.uid)
+                                            try:
+                                                if is_profile(profile_fd):
+                                                    yield hash_parts + (entry.name,)
+                                                else:
+                                                    for nested in entries(profile_fd):
+                                                        if not nested.is_dir(follow_symlinks=False):
+                                                            continue
+                                                        nested_fd = scope.open_child(profile_fd, nested.name, account.uid)
+                                                        try:
+                                                            if is_profile(nested_fd):
+                                                                yield hash_parts + (entry.name, nested.name)
+                                                        finally:
+                                                            os.close(nested_fd)
+                                            finally:
+                                                os.close(profile_fd)
+                                        except (OSError, Refuse):
+                                            reasons["unsafe-profile-directory"] += 1
+                            except (OSError, Refuse):
+                                reasons["unsafe-workspace-hash"] += 1
                 except (OSError, Refuse):
                     reasons["unsafe-workspace-hash"] += 1
     except FileNotFoundError:
@@ -287,6 +303,77 @@ def validate_lock(scope, profile_fd, name, fd, uid):
     named = os.stat(name, dir_fd=profile_fd, follow_symlinks=False)
     if info.st_nlink != 1 or identity(info) != identity(named) or not stat.S_ISREG(named.st_mode):
         raise Refuse("lock-replaced-or-hardlinked")
+
+
+def is_sibling_lock_name(name):
+    return name.endswith(SIBLING_LOCK_SUFFIXES)
+
+
+class SiblingLocks(list):
+    """(name, fd) of every sibling lock held; `absent` lists the sibling lock
+    names that did not exist when the locks were taken."""
+
+    def __init__(self):
+        super().__init__()
+        self.absent = []
+
+
+@contextmanager
+def locked_siblings(scope, parent_fd, name, uid):
+    """Hold an EXCLUSIVE nonblocking flock (LOCK_EX | LOCK_NB) on every existing
+    sibling lock of <name> for the whole with-body.
+
+    cargo-dyndrv guards <2hex>/hybrid-<hash> with <2hex>/hybrid-<hash>.dyndrv.lock
+    and holds it LOCK_SH for the whole of a build and LOCK_EX while cleaning;
+    the lock is adjacent to the tree and survives clean. Only an exclusive lock
+    conflicts with both, so any active cargo-dyndrv build or clean makes this
+    refuse with active-sibling-lock, and none can start while it is held. On
+    Linux flock() needs no write access, so an O_RDONLY descriptor suffices.
+
+    Missing locks are never created (`absent` records them for
+    revalidate_siblings); each existing one gets the same fail-closed checks as
+    Cargo's own profile locks. Callers must take this once per unit: a second
+    LOCK_EX on a new open file description would block on the first."""
+    handles = SiblingLocks()
+    try:
+        for suffix in SIBLING_LOCK_SUFFIXES:
+            if name.endswith(suffix):
+                continue
+            lock_name = name + suffix
+            try:
+                fd = os.open(lock_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent_fd)
+            except FileNotFoundError:
+                handles.absent.append(lock_name)
+                continue
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise Refuse("symlink-special-file-or-nested-mount") from error
+                raise
+            handles.append((lock_name, fd))
+            validate_lock(scope, parent_fd, lock_name, fd, uid)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Refuse("active-sibling-lock") from error
+            validate_lock(scope, parent_fd, lock_name, fd, uid)
+        yield handles
+    finally:
+        for _, fd in reversed(handles):
+            os.close(fd)
+
+
+def revalidate_siblings(scope, parent_fd, siblings, uid):
+    """Run after the (slow) activity scan and right before any mutation: every
+    held sibling lock must still be the same safe file under its name, and no
+    sibling lock that was absent when locked_siblings ran may have appeared
+    since (its creator, e.g. a starting cargo-dyndrv build, could already hold
+    it). Missing locks are never created, so a lock created only after this
+    check is not excluded: the same residual window as any lockless process."""
+    for lock_name, fd in siblings:
+        validate_lock(scope, parent_fd, lock_name, fd, uid)
+    for lock_name in siblings.absent:
+        if exists(parent_fd, lock_name):
+            raise Refuse("active-sibling-lock")
 
 
 @contextmanager
@@ -528,7 +615,13 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
                             raise Refuse("cannot-drop-to-cache-owner")
                         if os.geteuid() != account.uid:
                             raise Refuse("incorrect-worker-uid")
-                        with locked_profile(scope, profile_fd, account.uid, apply, report) as locks:
+                        # Sibling locks (cargo-dyndrv) first, as their holders take
+                        # them before Cargo's own locks; both stay held (sibling
+                        # locks exclusively, see locked_siblings) until the
+                        # final prune_profile() returns.
+                        with scope.open_relative(parts[:2], account.uid) as parent_fd, \
+                                locked_siblings(scope, parent_fd, parts[2], account.uid) as siblings, \
+                                locked_profile(scope, profile_fd, account.uid, apply, report) as locks:
                             # The global /proc scan costs seconds of CPU and most
                             # profiles hold nothing old enough to prune. Process
                             # activity only ever adds refusals, so a read-only pass
@@ -550,6 +643,10 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
                                 with scope.open_relative(parts, account.uid) as reopened:
                                     if identity(os.fstat(reopened)) != original:
                                         raise Refuse("profile-replaced")
+                                with scope.open_relative(parts[:2], account.uid) as reparent:
+                                    if identity(os.fstat(reparent)) != identity(os.fstat(parent_fd)):
+                                        raise Refuse("profile-replaced")
+                                revalidate_siblings(scope, parent_fd, siblings, account.uid)
                                 for name, lock_fd in locks:
                                     validate_lock(scope, profile_fd, name, lock_fd, account.uid)
                                 prune_profile(scope, profile_fd, account.uid, cutoff, activity, apply, report)
@@ -589,10 +686,17 @@ def process_profile(scope, account, parts, cutoff, apply, activity_reader=proces
 
 def stale_units(scope, account, reasons):
     """Whole build trees: Cargo's <2hex>/<14hex> workspace build dirs, custom
-    target directories, and tool trees such as cargo-dyndrv's <2hex>/hybrid-<hash>."""
+    target directories, and tool trees such as cargo-dyndrv's <2hex>/hybrid-<hash>.
+    Names ending in a SIBLING_LOCK_SUFFIXES suffix are never yielded."""
     try:
         with scope.open_relative((account.name,), account.uid) as user_fd:
             for prefix in entries(user_fd):
+                # Sibling lock files (cargo-dyndrv's <tree>.dyndrv.lock, <tree>.lock)
+                # are never units of their own, whatever their file type: they
+                # outlive their tree's own changes, guard the tree in the
+                # profile pass, and an unsafe one must stay to refuse it there.
+                if is_sibling_lock_name(prefix.name):
+                    continue
                 if not re.fullmatch(r"[0-9a-f]{2}", prefix.name):
                     yield (account.name, prefix.name)
                     continue
@@ -601,6 +705,8 @@ def stale_units(scope, account, reasons):
                 try:
                     with scope.open_relative((account.name, prefix.name), account.uid) as prefix_fd:
                         for suffix in entries(prefix_fd):
+                            if is_sibling_lock_name(suffix.name):
+                                continue
                             yield (account.name, prefix.name, suffix.name)
                 except (OSError, Refuse):
                     reasons["unsafe-workspace-hash"] += 1
@@ -808,37 +914,21 @@ def remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, in_tree=No
             unlink_tracked(fd, entry.name, info, report, in_tree, unlinked)
 
 
-SIBLING_LOCK_SUFFIXES = (".dyndrv.lock", ".lock")
+def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, path, siblings=None):
+    """Remove one top-level stale unit (a directory tree or a single file),
+    holding its sibling locks (see locked_siblings) throughout. With
+    `siblings` the caller (process_stale_unit) already holds them; taking
+    LOCK_EX again here on a new descriptor would conflict with the caller's own
+    lock, so its handles are reused. Either way they are revalidated right
+    before any mutation (see prune_stale_locked)."""
+    if siblings is not None:
+        prune_stale_locked(scope, parent_fd, name, uid, cutoff, activity, apply, report, path, siblings)
+        return
+    with locked_siblings(scope, parent_fd, name, uid) as held:
+        prune_stale_locked(scope, parent_fd, name, uid, cutoff, activity, apply, report, path, held)
 
 
-def require_unlocked_siblings(parent_fd, name):
-    """Tools such as cargo-dyndrv guard <name> with a sibling <name>.dyndrv.lock
-    that a waiting process may hold without touching the tree itself."""
-    for suffix in SIBLING_LOCK_SUFFIXES:
-        if name.endswith(suffix):
-            continue
-        try:
-            lock = os.open(name + suffix, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent_fd)
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            if error.errno == errno.ELOOP:
-                raise Refuse("symlink-special-file-or-nested-mount") from error
-            raise
-        try:
-            if not stat.S_ISREG(os.fstat(lock).st_mode):
-                raise Refuse("special-file")
-            try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise Refuse("active-sibling-lock") from error
-        finally:
-            os.close(lock)
-
-
-def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, path):
-    """Remove one top-level stale unit (a directory tree or a single file)."""
-    require_unlocked_siblings(parent_fd, name)
+def prune_stale_locked(scope, parent_fd, name, uid, cutoff, activity, apply, report, path, siblings):
     info = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
     if not stat.S_ISDIR(info.st_mode):
         report["eligibleFiles"] += 1
@@ -847,6 +937,7 @@ def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, pa
             current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
             if identity(current) != identity(info):
                 raise Refuse("artifact-replaced")
+            revalidate_siblings(scope, parent_fd, siblings, uid)
             os.unlink(name, dir_fd=parent_fd)
             report["removedFiles"] += 1
             report["removedAllocatedBytes"] += info.st_blocks * 512
@@ -867,6 +958,10 @@ def prune_stale(scope, parent_fd, name, uid, cutoff, activity, apply, report, pa
             current = stale_entry(scope, parent_fd, name, uid, cutoff, activity, path, unit=True)
             if identity(current) != identity(info):
                 raise Refuse("artifact-replaced")
+            # scan_stale_tree can take many seconds on a large tree: a sibling
+            # lock created (or replaced) and taken by a starting build in that
+            # window must still refuse removal.
+            revalidate_siblings(scope, parent_fd, siblings, uid)
             remove_stale_tree(scope, fd, uid, cutoff, activity, path, report, in_tree)
             os.rmdir(name, dir_fd=parent_fd)
             report["removedUnits"] += 1
@@ -901,15 +996,25 @@ def process_stale_unit(scope, account, parts, cutoff, apply, activity_reader=pro
                         # A refusal from the probe (usually recent-entry) ends
                         # here without ever asking the coordinator for a scan.
                         report["activityScanSkipped"] = True
-                        probe = new_report(account, parts, False)
-                        prune_stale(scope, parent_fd, name, account.uid, cutoff, Activity(), False, probe, path)
-                        report["activityScanSkipped"] = False
-                        send(channel, {"ready": True})
-                        response = receive(channel)
-                        if not response.get("permit"):
-                            raise Refuse(response.get("reason", "coordinator-refused"))
-                        activity = Activity.decode(response["activity"])
-                        prune_stale(scope, parent_fd, name, account.uid, cutoff, activity, apply, report, path)
+                        # Hold the sibling locks once, from the probe through
+                        # removal, as process_profile does; revalidate them (and
+                        # that no absent one appeared) after the activity scan.
+                        with locked_siblings(scope, parent_fd, name, account.uid) as siblings:
+                            probe = new_report(account, parts, False)
+                            prune_stale(scope, parent_fd, name, account.uid, cutoff, Activity(), False, probe, path,
+                                        siblings=siblings)
+                            report["activityScanSkipped"] = False
+                            send(channel, {"ready": True})
+                            response = receive(channel)
+                            if not response.get("permit"):
+                                raise Refuse(response.get("reason", "coordinator-refused"))
+                            activity = Activity.decode(response["activity"])
+                            with scope.open_relative(parent_parts, account.uid) as reparent:
+                                if identity(os.fstat(reparent)) != identity(os.fstat(parent_fd)):
+                                    raise Refuse("directory-replaced")
+                            revalidate_siblings(scope, parent_fd, siblings, account.uid)
+                            prune_stale(scope, parent_fd, name, account.uid, cutoff, activity, apply, report, path,
+                                        siblings=siblings)
                         report["state"] = "cleaned" if apply else "eligible"
                     except (Refuse, OSError) as error:
                         report["reasons"][reason(error)] += 1

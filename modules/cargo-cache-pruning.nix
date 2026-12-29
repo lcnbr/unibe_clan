@@ -37,7 +37,7 @@ in
       IOSchedulingClass = "idle";
       CPUWeight = 1;
       IOWeight = 1;
-      CPUQuota = "25%";
+      CPUQuota = "100%";
       MemoryMax = "512M";
       # A catch-up pass after a backlog deletes millions of files at idle I/O
       # priority; stay just under the daily timer period instead of cutting it

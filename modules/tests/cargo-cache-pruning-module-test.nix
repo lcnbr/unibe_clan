@@ -76,8 +76,10 @@ let
       assertion =
         settings.Nice == 19
         && settings.IOSchedulingClass == "idle"
-        && settings.CPUQuota == "25%"
-        && settings.MemoryMax == "512M";
+        && settings.CPUQuota == "100%"
+        && settings.MemoryMax == "512M"
+        && settings.CPUWeight == 1
+        && settings.IOWeight == 1;
     }
     {
       name = "worker fork and native Unix lock IPC remain possible";

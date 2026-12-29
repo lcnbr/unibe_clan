@@ -135,14 +135,20 @@ guarantee is implied by the bounded audit.
 
 `cargo-cache-prune.timer` runs daily at 03:30 **Europe/Zurich**, with up to
 15 minutes of fixed randomized delay. It catches up after downtime. The job
-runs at nice 19 and idle I/O priority, with a quarter-core CPU quota, a 512 MiB
-memory limit and a 23-hour timeout. It never overlaps another instance of the
-same oneshot service, and a rebuild does not itself restart an active prune.
+runs at nice 19, idle I/O priority and minimal CPU/IO weights, with a
+single-core CPU quota (`CPUQuota=100%`), a 512 MiB memory limit and a 23-hour
+timeout. The weights and idle I/O class keep it behind interactive and build
+work; the quota only caps how much otherwise idle CPU it may use. It never
+overlaps another instance of the same oneshot service, and a rebuild does not
+itself restart an active prune.
 
 The cutoff is **24 hours since file modification (mtime)**, not last read:
 the dataset has noatime. Each run considers all configured normal accounts,
-but only the exact `zroot/local/common/build-cache` mount and recognized Cargo
-workspace-hash/profile layouts. It never scans or cleans old project targets,
+but only the exact `zroot/local/common/build-cache` mount and recognized
+workspace-hash/profile layouts: Cargo's own `<2hex>/<14hex>` build directories
+and cargo-dyndrv's `<2hex>/hybrid-<64hex>` trees, each with `<profile>` or
+`<triple>/<profile>` directories that contain `deps/`, `.fingerprint/` and a
+Cargo lock file. It never scans or cleans old project targets,
 home directories, snapshots, or the rest of `/common`.
 
 The initial conservative allowlist is:
@@ -170,7 +176,30 @@ Compatibility lock files (`.cargo-build-lock`, `.cargo-lock`, and
 `.cargo-artifact-lock`) are retained permanently. Missing sentinels are created
 as the account owner, never by privileged writes into account data, so both old
 and new Cargo versions synchronize correctly. Exclusive nonblocking `flock`
-locks skip active builds rather than interrupting them. Every unlink is done
+locks skip active builds rather than interrupting them.
+
+A workspace's sibling lock file (cargo-dyndrv's
+`<2hex>/hybrid-<64hex>.dyndrv.lock`, or `<2hex>/<hash>.lock`) is never
+created or removed: the stale-tree pass skips every top-level name ending in
+`.dyndrv.lock` or `.lock`, whatever its file type, so an old lock beside an
+active tree survives and still guards it in the profile pass. When a sibling
+lock exists, the pruner takes an **exclusive** nonblocking `flock`
+(`LOCK_EX | LOCK_NB`) on it and holds it from the first probe until the
+profile or stale-tree pass has finished. cargo-dyndrv holds that lock shared
+(`LOCK_SH`) while building and exclusive while cleaning, so either kind of
+holder makes the pruner skip the tree (`active-sibling-lock`), and no new
+cargo-dyndrv build or clean of that tree can start mid-prune. Symlinked,
+special, hardlinked or foreign-owned sibling locks are refused. After the
+process scan, and again after the (possibly slow) whole-tree rescan
+immediately before removal starts, every held sibling lock is revalidated by
+name and identity, and each sibling lock name that was absent at the probe is
+checked again: if one has appeared meanwhile, the tree is skipped as
+`active-sibling-lock`. Because the pruner deliberately never creates missing
+sibling locks, a process that creates one only after that final pre-removal
+check is not excluded; this is the same residual window as for non-Cargo
+processes that take no locks at all.
+
+Every unlink is done
 after dropping to the owning UID, with fresh age/identity checks. Profile,
 checkout, crate and lock roots are not removed. Regeneration happens naturally
 on the next Cargo build; the job does not force rebuilds or restart agents.
